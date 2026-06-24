@@ -1,0 +1,6 @@
+# Scripts de shell devem sempre usar quebra de linha LF,
+# senao o bash falha no Windows com erros de '\r' (carriage return).
+*.sh text eol=lf
+
+# Arquivos batch do Windows usam CRLF.
+*.bat text eol=crlf

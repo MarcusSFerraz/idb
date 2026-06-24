@@ -1,0 +1,1214 @@
+#!/bin/bash
+
+trap '' INT
+
+# ── Definição das variáveis obrigatórias para a entrevista de configuração
+# Formato: "VARNAME|Descrição|Exemplo|flag"  — 4º campo (flag):
+#   vazio = exibe o exemplo; Enter usa o exemplo
+#   "s"   = sensível: sem exemplo, obrigatório digitar
+#   "m"   = obrigatório: exibe o exemplo apenas como formato ilustrativo; Enter NÃO usa o exemplo
+#   "o"   = opcional: Enter pula (salva vazio e não pergunta mais)
+_REQUIRED_VARS=(
+    "PG_USER|Usuário do PostgreSQL|postgres|"
+    "PG_PASSWORD|Senha do PostgreSQL||s"
+    "SSH_HOST|IP do servidor de backup|192.168.0.10|m"
+    "SSH_USER|Usuário SSH do servidor|usuario_ssh|m"
+    "SSH_PASS|Senha SSH do servidor||s"
+    "PLINK_PATH|Caminho do plink.exe — use formato Git Bash|/c/Program Files/PuTTY/plink.exe|"
+    "PSCP_PATH|Caminho do pscp.exe — use formato Git Bash|/c/Program Files/PuTTY/pscp.exe|"
+    "STANDALONE_GFSIS_WIN|standalone.xml do WildFly GFSIS — use barras normais (/)|C:/Servers/wildfly-22.0.1.GFSIS_ECLIPSE/standalone/configuration/standalone.xml|"
+    "STANDALONE_CONTROLE_WIN|standalone.xml do WildFly Controle — use barras normais (/)|C:/Servers/wildfly-22.0.1.GFSISLC_ECLIPSE/standalone/configuration/standalone.xml|"
+    "GFSIS_DIR|Diretório raiz do projeto GFSIS — formato Git Bash|/c/gfsis-eclipse|"
+    "CONTROLE_DIR|Diretório raiz do projeto GFSISCONTROLE — formato Git Bash|/c/projetos/gfsislc-eclipse|"
+    "LOCAL_BACKUP_GFSIS|Pasta local de backups do GFSIS — formato Git Bash|/c/backup/certificado|"
+    "LOCAL_BACKUP_CONTROLE|Pasta local de backups do Controle — formato Git Bash|/c/backup/controle|"
+    "EXCEL_PATH|Planilha de alocação de servidores — use barras normais (/) — Enter para pular|C:/idb/Alocação Servidores.xlsx|o"
+)
+
+_entrevista() {
+    local _env_file="$1"
+    local _changed=false
+
+    for _entry in "${_REQUIRED_VARS[@]}"; do
+        local _var="${_entry%%|*}"
+        local _rest1="${_entry#*|}"
+        local _desc="${_rest1%%|*}"
+        local _rest2="${_rest1#*|}"
+        local _ex="${_rest2%%|*}"
+        local _flag="${_rest2##*|}"
+
+        local _cur
+        _cur=$(grep "^${_var}=" "$_env_file" 2>/dev/null | cut -d= -f2-)
+        if [ "$_flag" = "o" ]; then
+            grep -q "^${_var}=" "$_env_file" 2>/dev/null && continue
+        else
+            [ -n "$(printf '%s' "$_cur" | tr -d '[:space:]"')" ] && continue
+        fi
+
+        if ! $_changed; then
+            echo ""
+            printf "\e[1;36m══════════════════════════════════════════════\e[0m\n"
+            printf "\e[1;36m  Configuração inicial — idb\e[0m\n"
+            printf "\e[1;36m══════════════════════════════════════════════\e[0m\n"
+            echo ""
+            printf "Variáveis não configuradas encontradas.\n"
+            echo ""
+            _changed=true
+        fi
+
+        printf "\e[1;33m%s\e[0m\n" "$_desc"
+        if [ "$_flag" = "o" ]; then
+            [ -n "$_ex" ] && printf "  \e[0;90mExemplo : %s\e[0m\n" "$_ex"
+            printf "  \e[0;90m(Enter para pular)\e[0m\n"
+        elif [ "$_flag" = "m" ]; then
+            [ -n "$_ex" ] && printf "  \e[0;90mFormato : %s\e[0m\n" "$_ex"
+            printf "  \e[0;90m(obrigatório — digite o valor)\e[0m\n"
+        elif [ "$_flag" != "s" ] && [ -n "$_ex" ]; then
+            printf "  \e[0;90mExemplo : %s\e[0m\n" "$_ex"
+            printf "  \e[0;90m(Enter usa o exemplo)\e[0m\n"
+        fi
+
+        local _val=""
+        while [ -z "$_val" ]; do
+            IFS= read -rp "  → " _val
+            if [ -z "$_val" ]; then
+                if [ "$_flag" = "o" ]; then
+                    break
+                elif [ "$_flag" != "s" ] && [ "$_flag" != "m" ] && [ -n "$_ex" ]; then
+                    _val="$_ex"
+                else
+                    printf "  \e[1;31mCampo obrigatório — digite o valor:\e[0m\n"
+                fi
+            fi
+        done
+        echo ""
+
+        local _tmp
+        _tmp=$(mktemp)
+        grep -v "^${_var}=" "$_env_file" > "$_tmp" 2>/dev/null || true
+        printf '%s="%s"\n' "$_var" "$_val" >> "$_tmp"
+        mv "$_tmp" "$_env_file"
+    done
+
+    if $_changed; then
+        printf "\e[1;32m✔ Configuração salva em: %s\e[0m\n" "$_env_file"
+        echo ""
+    fi
+}
+
+# Garante que valores com espaços no .env estejam entre aspas duplas.
+# Corrige .envs criados manualmente ou por versões antigas do script.
+_sanitizar_env() {
+    local _f="$1"
+    local _tmp; _tmp=$(mktemp)
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        if [[ "$_line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.+)$ ]]; then
+            local _k="${BASH_REMATCH[1]}"
+            local _v="${BASH_REMATCH[2]}"
+            if [[ "${_v:0:1}" != '"' ]] && [[ "${_v:0:1}" != "'" ]] && [[ "$_v" == *[[:space:]]* ]]; then
+                printf '%s="%s"\n' "$_k" "$_v" >> "$_tmp"
+            else
+                printf '%s\n' "$_line" >> "$_tmp"
+            fi
+        else
+            printf '%s\n' "$_line" >> "$_tmp"
+        fi
+    done < "$_f"
+    mv "$_tmp" "$_f"
+}
+
+# ── Configuração do ambiente
+_ENV_FILE="$(dirname "$(readlink -f "$0")")/.env"
+[ ! -f "$_ENV_FILE" ] && touch "$_ENV_FILE"
+_entrevista "$_ENV_FILE"
+_sanitizar_env "$_ENV_FILE"
+set -a
+source "$_ENV_FILE"
+set +a
+
+IDB_DIR="$(dirname "$(readlink -f "$0")")"
+export PGPASSWORD="$PG_PASSWORD"
+PLINK="$PLINK_PATH"
+PSCP="$PSCP_PATH"
+
+# IMPORTANTE: o Git for Windows (/etc/profile.d/aliases.sh) aliasa psql -> "winpty psql.exe".
+# O winpty exige um terminal real e aborta com "stdout is not a tty" quando a saída do
+# psql é redirecionada para arquivo (ex.: psql ... -f arquivo > saida 2>&1). Como o idb
+# sempre roda o psql de forma não-interativa, todas as chamadas usam "command psql" para
+# ignorar o alias e executar o binário real. NÃO troque "command psql" por "psql".
+
+SQL_DIR_GFSIS="${GFSIS_DIR}/db/atualizacao"
+SQL_DIR_CONTROLE="${CONTROLE_DIR}/src/db/atualizacao"
+SCRIPT_DIR_GFSIS="${GFSIS_DIR}/db/script"
+SCRIPT_DIR_CONTROLE="${CONTROLE_DIR}/src/db/script"
+
+menu() {
+    local title="$1"; shift
+    local options=("$@")
+    local selected=0
+    local num=${#options[@]}
+
+    echo ""
+    echo "$title"
+    echo ""
+
+    _menu_draw() {
+        local highlight="$1"  # "hover" ou "selected"
+        for i in "${!options[@]}"; do
+            if [ $i -eq $selected ]; then
+                if [ "$highlight" = "selected" ]; then
+                    printf "\e[1;33m  ✔ %d) %s\e[0m\n" "$((i+1))" "${options[$i]}"
+                else
+                    printf "\e[1;36m  ▶ %d) %s\e[0m\n" "$((i+1))" "${options[$i]}"
+                fi
+            else
+                printf "    %d) %s\n" "$((i+1))" "${options[$i]}"
+            fi
+        done
+    }
+
+    _menu_draw hover
+    tput civis 2>/dev/null
+
+    while true; do
+        IFS= read -rsn1 key
+        if [[ "$key" == $'\x1b' ]]; then
+            IFS= read -rsn2 -t 0.1 seq
+            key="${key}${seq}"
+        fi
+
+        case "$key" in
+            $'\x1b[A')
+                [ $selected -gt 0 ] && ((selected--)) ;;
+            $'\x1b[B')
+                [ $selected -lt $((num-1)) ] && ((selected++)) ;;
+            $'\x1b')
+                tput cnorm 2>/dev/null; echo ""; exit 0 ;;
+            [1-9])
+                local idx=$(( key - 1 ))
+                if [ $idx -lt $num ]; then
+                    selected=$idx
+                    tput cuu $num 2>/dev/null
+                    _menu_draw selected
+                    break
+                fi ;;
+            '') break ;;
+        esac
+
+        tput cuu $num 2>/dev/null
+        _menu_draw hover
+    done
+
+    tput cuu $num 2>/dev/null
+    _menu_draw selected
+    tput cnorm 2>/dev/null
+    echo ""
+    return $selected
+}
+
+ok() {
+    printf "\e[1;32m✔ %s\e[0m\n" "$1"
+}
+
+finalizar() {
+    echo ""
+    printf "Pressione \e[1;32mEnter\e[0m para novo processo ou \e[1;31mESC\e[0m para fechar..."
+    while true; do
+        IFS= read -rsn1 key
+        if [[ "$key" == $'\x1b' ]]; then
+            echo ""
+            exit 0
+        elif [[ "$key" == "" ]]; then
+            clear
+            exec bash "$0"
+        fi
+    done
+}
+
+die() {
+    echo ""
+    printf "\e[1;31mERRO: %s\e[0m\n" "$1"
+    echo ""
+    read -p "Deseja tentar novamente? (y/n): " RETRY
+    if [[ "$RETRY" =~ ^[Yy]$ ]]; then
+        clear
+        exec bash "$0"
+    else
+        echo ""
+        finalizar
+        exit 1
+    fi
+}
+
+# Processa um arquivo SQL original para a versão ajustada:
+#   - ADD COLUMN: adiciona IF NOT EXISTS em toda instrução ADD COLUMN sem ele
+#   - ADD CONSTRAINT: envolve em DO $$ EXCEPTION WHEN duplicate_object OR duplicate_table
+#     Quando um ALTER TABLE mistura ADD COLUMN + ADD CONSTRAINT, os blocos são
+#     separados: ADD COLUMN vira um ALTER TABLE independente; ADD CONSTRAINT fica no DO $$
+#   - CREATE INDEX: adiciona IF NOT EXISTS se ausente (suporta UNIQUE e CONCURRENTLY)
+#   - UPDATEs de nível superior: removidos integralmente
+_processar_sql() {
+    local _in="$1"
+    local _out="$2"
+    awk '
+    BEGIN {
+        # IGNORECASE=1: SQL é case-insensitive. Sem isto, palavras-chave em minúsculas
+        # (ex.: "add column if not exists") não eram reconhecidas e o idb acabava
+        # duplicando o "IF NOT EXISTS". Vale para TODAS as regras abaixo.
+        IGNORECASE = 1
+        in_constr = 0; in_alter = 0; in_upd = 0
+        buf = ""; alter_header = ""; conname = ""
+        n_alter = 0
+        print "-- Auto-processado por idb: constraints protegidas, indices com IF NOT EXISTS, UPDATEs removidos"
+    }
+
+    # Emite o bloco ALTER TABLE com as linhas acumuladas.
+    # fix_comma=1: troca a virgula final da ultima linha por ponto-e-virgula (split ADD COLUMN / ADD CONSTRAINT).
+    function flush_alter_cols(fix_comma,    i) {
+        if (n_alter == 0) return
+        if (fix_comma) sub(/,[[:space:]]*$/, ";", alter_lines[n_alter])
+        print alter_header
+        for (i = 1; i <= n_alter; i++) print alter_lines[i]
+        n_alter = 0
+    }
+
+    function emit_do_block() {
+        print "DO $$"
+        print "BEGIN"
+        print buf
+        print "EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL;"
+        print "END $$;"
+        in_constr = 0; buf = ""; conname = ""
+    }
+
+    {
+        # ── ADD COLUMN: garantir IF NOT EXISTS (aplica antes de qualquer outra logica)
+        if ($0 !~ /^[[:space:]]*--/ && $0 ~ /ADD[[:space:]]+COLUMN[[:space:]]/ && $0 !~ /ADD[[:space:]]+COLUMN[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS/) {
+            sub(/ADD[[:space:]]+COLUMN[[:space:]]+/, "ADD COLUMN IF NOT EXISTS ", $0)
+        }
+
+        # ── Remover UPDATEs de nivel superior
+        if (!in_constr && !in_alter && !in_upd && $0 ~ /^[[:space:]]*UPDATE[[:space:]]/) in_upd = 1
+        if (in_upd) {
+            if ($0 ~ /;[[:space:]]*$/) in_upd = 0
+            next
+        }
+
+        # ── CREATE INDEX: adicionar IF NOT EXISTS se ausente
+        if (!in_constr && !in_alter && $0 ~ /^[[:space:]]*CREATE[[:space:]]+(UNIQUE[[:space:]]+)?INDEX[[:space:]]/ && $0 !~ /IF[[:space:]]+NOT[[:space:]]+EXISTS/) {
+            if ($0 ~ /CONCURRENTLY[[:space:]]+/)
+                sub(/CONCURRENTLY[[:space:]]+/, "CONCURRENTLY IF NOT EXISTS ", $0)
+            else
+                sub(/INDEX[[:space:]]+/, "INDEX IF NOT EXISTS ", $0)
+            print; next
+        }
+
+        # ── ALTER TABLE + ADD CONSTRAINT na mesma linha
+        if (!in_constr && !in_alter && $0 ~ /ALTER[[:space:]]+TABLE/ && $0 ~ /ADD[[:space:]]+CONSTRAINT/) {
+            conname = $0
+            sub(/.*ADD[[:space:]]+CONSTRAINT[[:space:]]+/, "", conname)
+            sub(/[[:space:]].*/, "", conname)
+            buf = "    " $0
+            in_constr = 1
+            if ($0 ~ /;[[:space:]]*$/) emit_do_block()
+            next
+        }
+
+        # ── ALTER TABLE sem ADD CONSTRAINT: iniciar coleta de linhas
+        if (!in_constr && !in_alter && $0 ~ /^[[:space:]]*ALTER[[:space:]]+TABLE[[:space:]]/) {
+            in_alter = 1
+            alter_header = $0
+            n_alter = 0
+            if ($0 ~ /;[[:space:]]*$/) { print $0; in_alter = 0; alter_header = "" }
+            next
+        }
+
+        # ── Dentro de ALTER TABLE: encontrou ADD CONSTRAINT
+        if (in_alter && $0 ~ /ADD[[:space:]]+CONSTRAINT/) {
+            conname = $0
+            sub(/.*ADD[[:space:]]+CONSTRAINT[[:space:]]+/, "", conname)
+            sub(/[[:space:]].*/, "", conname)
+            saved_header = alter_header
+            # Se havia ADD COLUMN (ou outros ops) antes, emiti-los como ALTER TABLE separado
+            if (n_alter > 0) { flush_alter_cols(1); print "" }
+            buf = "    " saved_header "\n    " $0
+            alter_header = ""; in_alter = 0; in_constr = 1
+            if ($0 ~ /;[[:space:]]*$/) emit_do_block()
+            next
+        }
+
+        # ── Dentro de ALTER TABLE: acumular linha ate o fim do bloco
+        if (in_alter) {
+            alter_lines[++n_alter] = $0
+            if ($0 ~ /;[[:space:]]*$/) {
+                flush_alter_cols(0)
+                in_alter = 0; alter_header = ""
+            }
+            next
+        }
+
+        # ── Dentro de constraint multi-linha: coletar ate o ponto-e-virgula
+        if (in_constr) {
+            buf = buf "\n    " $0
+            if ($0 ~ /;[[:space:]]*$/) emit_do_block()
+            next
+        }
+
+        print
+    }
+    ' "$_in" > "$_out"
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 1. Nome do banco
+# ══════════════════════════════════════════════════════════════════════════════
+_LAST_DB_FILE="${IDB_DIR}/data/last-db.txt"
+_LAST_DB=""
+[ -f "$_LAST_DB_FILE" ] && _LAST_DB=$(tr -d '[:space:]' < "$_LAST_DB_FILE")
+
+echo ""
+echo "Nome do banco:"
+echo ""
+printf "\e[1;36m  ▶ "
+read -e -i "$_LAST_DB" DBNAME
+printf "\e[0m"
+if [ -z "$DBNAME" ]; then
+    die "Nome do banco não pode ser vazio."
+fi
+printf "\e[1A\e[2K\e[1;33m  ✔ %s\e[0m\n" "$DBNAME"
+
+mkdir -p "${IDB_DIR}/data"
+echo "$DBNAME" > "$_LAST_DB_FILE"
+
+FULL_DBNAME="gestaofacil_${DBNAME}"
+
+menu "O que deseja fazer?" \
+    "Instanciar/Gerenciar banco" \
+    "Limpar arquivos \"proxima-versao\" manipulados (cache)"
+ACAO_PRINCIPAL=$(($? + 1))
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Função: rodar scripts das demandas semanais (GFSIS-XXXX.sql)
+# ══════════════════════════════════════════════════════════════════════════════
+_acao_rodar_scripts_semana() {
+    menu "Sistema:" \
+        "gfsis" \
+        "gfsiscontrole"
+    SIS_SCR=$(($? + 1))
+
+    case "$SIS_SCR" in
+        1)
+            _SCR_DIR="$SCRIPT_DIR_GFSIS"
+            _SCR_PROC_DIR="${IDB_DIR}/data/proximaversao/scripts/gfsis"
+            ;;
+        2)
+            _SCR_DIR="$SCRIPT_DIR_CONTROLE"
+            _SCR_PROC_DIR="${IDB_DIR}/data/proximaversao/scripts/controle"
+            ;;
+        *) die "Opção inválida." ;;
+    esac
+    mkdir -p "$_SCR_PROC_DIR"
+
+    _PG_TMP_SCR=$(mktemp)
+    command psql -U "$PG_USER" -tA -o "$_PG_TMP_SCR" -c "SELECT 1 FROM pg_database WHERE datname='${FULL_DBNAME}'" 2>/dev/null
+    _DB_SCR=$(tr -d '[:space:]' < "$_PG_TMP_SCR")
+    rm -f "$_PG_TMP_SCR"
+    if [ "$_DB_SCR" != "1" ]; then
+        die "Banco '${FULL_DBNAME}' não encontrado no Postgres."
+    fi
+
+    echo ""
+    echo "Buscando scripts GFSIS-*.sql em ${_SCR_DIR}..."
+
+    declare -a SCR_SORTABLE=()
+    while IFS= read -r f; do
+        filename=$(basename "$f")
+        num=$(echo "$filename" | sed -n 's/GFSIS-\([0-9][0-9]*\)\.sql/\1/p')
+        [ -z "$num" ] && continue
+        SCR_SORTABLE+=("${num}|${f}")
+    done < <(find "$_SCR_DIR" -maxdepth 1 -name "GFSIS-*.sql" 2>/dev/null)
+
+    if [ ${#SCR_SORTABLE[@]} -eq 0 ]; then
+        echo "Nenhum script GFSIS-*.sql encontrado em ${_SCR_DIR}."
+        echo ""
+        finalizar
+        exit 0
+    fi
+
+    IFS=$'\n' SCR_SORTED=($(printf '%s\n' "${SCR_SORTABLE[@]}" | sort -t'|' -k1,1n))
+    unset IFS
+
+    printf "\e[1;33mScripts encontrados (%d):\e[0m\n" "${#SCR_SORTED[@]}"
+    for item in "${SCR_SORTED[@]}"; do
+        printf "  • %s\n" "$(basename "${item#*|}")"
+    done
+
+    echo ""
+    menu "Confirmar execução em '${FULL_DBNAME}'?" "Sim, executar todos" "Cancelar"
+    SCR_CONFIRM=$(($? + 1))
+    if [ "$SCR_CONFIRM" != "1" ]; then
+        echo "Operação cancelada."
+        finalizar
+        exit 0
+    fi
+
+    echo ""
+    for item in "${SCR_SORTED[@]}"; do
+        num="${item%%|*}"
+        f="${item#*|}"
+        filename=$(basename "$f")
+        OUT_TMP=$(mktemp)
+        PROC_FILE="${_SCR_PROC_DIR}/${filename}"
+
+        if [ ! -f "$PROC_FILE" ]; then
+            printf "\e[0;90m  ↳ Processando %s...\e[0m\n" "$filename"
+            _processar_sql "$f" "$PROC_FILE"
+            printf "\e[0;90m  ↳ Versão ajustada salva em cache\e[0m\n"
+        else
+            printf "\e[0;90m  ↳ Usando versão ajustada do cache\e[0m\n"
+        fi
+
+        echo "Executando ${filename}..."
+        command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$PROC_FILE" > "$OUT_TMP" 2>&1
+        EXIT_CODE=$?
+
+        if [ $EXIT_CODE -eq 0 ]; then
+            ok "${filename} — OK"
+        else
+            ERR_MSG=$(grep -m1 "ERROR:" "$OUT_TMP" 2>/dev/null || head -1 "$OUT_TMP")
+            printf "\e[1;31mERRO: %s falhou\e[0m\n" "$filename"
+            printf "\e[1;31m  └─ %s\e[0m\n" "$ERR_MSG"
+        fi
+        echo "Fim da execução de ${filename}"
+        rm -f "$OUT_TMP"
+    done
+
+    echo ""
+    echo "══════════════════════════════════════════════════════════"
+    echo ""
+    ok "Execução dos scripts da semana concluída para '${FULL_DBNAME}'."
+    finalizar
+    exit 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Função: limpar arquivos "proxima-versao" manipulados (cache)
+# ══════════════════════════════════════════════════════════════════════════════
+_acao_limpar_cache() {
+    _CACHE_BASE="${IDB_DIR}/data/proximaversao"
+    _CACHE_COUNT=$(find "$_CACHE_BASE" -type f -name "*.sql" 2>/dev/null | wc -l)
+
+    echo ""
+    if [ "$_CACHE_COUNT" -eq 0 ]; then
+        echo "Nenhuma versão ajustada encontrada em cache."
+        echo ""
+        finalizar
+        exit 0
+    fi
+
+    printf "\e[1;33m%d arquivo(s) em cache:\e[0m\n" "$_CACHE_COUNT"
+    find "$_CACHE_BASE" -type f -name "*.sql" 2>/dev/null | sort | while IFS= read -r _cf; do
+        printf "  • %s\n" "${_cf#${_CACHE_BASE}/}"
+    done
+
+    echo ""
+    menu "Limpar todo o cache de versões ajustadas?" "Sim, limpar tudo" "Cancelar"
+    _CACHE_CONFIRM=$(($? + 1))
+    if [ "$_CACHE_CONFIRM" != "1" ]; then
+        echo "Operação cancelada."
+        finalizar
+        exit 0
+    fi
+
+    find "$_CACHE_BASE" -type f -name "*.sql" -delete 2>/dev/null
+    echo ""
+    ok "${_CACHE_COUNT} arquivo(s) removido(s) do cache."
+    finalizar
+    exit 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Função: verificar/configurar standalone.xml e hosts
+# ══════════════════════════════════════════════════════════════════════════════
+_acao_standalone() {
+    menu "Sistema:" \
+        "gfsis          (GFSIS_ECLIPSE)" \
+        "gfsiscontrole  (GFSISLC_ECLIPSE)"
+    SIS_STANDALONE=$(($? + 1))
+    case "$SIS_STANDALONE" in
+        1) STANDALONE_WIN="$STANDALONE_GFSIS_WIN" ;;
+        2) STANDALONE_WIN="$STANDALONE_CONTROLE_WIN" ;;
+    esac
+
+    echo ""
+    echo "Verificando datasource no standalone.xml..."
+    cat > /tmp/add_datasource.ps1 << 'PSEOF'
+param([string]$StandaloneFile, [string]$DbName, [string]$PgUser, [string]$PgPassword)
+if (-not (Test-Path $StandaloneFile)) { Write-Host "ERRO: Arquivo nao encontrado: $StandaloneFile"; exit 1 }
+$fullDbName = "gestaofacil_$DbName"
+$content = [System.IO.File]::ReadAllText($StandaloneFile, [System.Text.Encoding]::UTF8)
+if ($content -match [regex]::Escape($fullDbName)) {
+    Write-Host "Datasource ja existe para $fullDbName"
+} else {
+    $newDS = @"
+
+                <datasource jndi-name="java:/${DbName}_gestaofacil_PostgreSQLDS" pool-name="gestaofacil_${DbName}" enabled="true" use-java-context="true">
+                    <connection-url>jdbc:postgresql://localhost/gestaofacil_${DbName}</connection-url>
+                    <driver>org.postgresql</driver>
+                    <pool>
+                        <min-pool-size>0</min-pool-size>
+                        <max-pool-size>100</max-pool-size>
+                    </pool>
+                    <security>
+                        <user-name>$PgUser</user-name>
+                        <password>$PgPassword</password>
+                    </security>
+                </datasource>
+"@
+    $content = $content -replace '</datasources>', ($newDS + "`r`n            </datasources>")
+    [System.IO.File]::WriteAllText($StandaloneFile, $content, [System.Text.Encoding]::UTF8)
+    Write-Host "ADICIONADO: Datasource criado para $fullDbName no standalone.xml"
+}
+PSEOF
+    powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_datasource.ps1)" \
+        -StandaloneFile "$STANDALONE_WIN" -DbName "$DBNAME" -PgUser "$PG_USER" -PgPassword "$PG_PASSWORD"
+
+    echo ""
+    echo "Verificando arquivo hosts..."
+    cat > /tmp/add_host.ps1 << 'PSEOF'
+param([string]$HostName)
+$hostsFile = "C:\Windows\System32\drivers\etc\hosts"
+$entry = "127.0.0.1`t$HostName.localhost"
+$content = [System.IO.File]::ReadAllText($hostsFile, [System.Text.Encoding]::UTF8)
+if ($content -match [regex]::Escape("$HostName.localhost")) {
+    Write-Host "Entrada ja existe no hosts: $HostName.localhost"
+} else {
+    [System.IO.File]::AppendAllText($hostsFile, "`r`n$entry", [System.Text.Encoding]::UTF8)
+    Write-Host "ADICIONADO: $entry no arquivo hosts"
+}
+PSEOF
+    powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_host.ps1)" \
+        -HostName "$DBNAME"
+
+    echo ""
+    ok "Verificação concluída para '$FULL_DBNAME'."
+    finalizar
+    exit 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Função: atualizar "proximaversao"
+# ══════════════════════════════════════════════════════════════════════════════
+_acao_atualizar_proxima_versao() {
+    menu "Sistema:" \
+        "gfsis" \
+        "gfsiscontrole"
+    SIS_VER=$(($? + 1))
+
+    case "$SIS_VER" in
+        1)
+            SQL_DIR="$SQL_DIR_GFSIS"
+            VER_FILE="${IDB_DIR}/data/historico-proxima-versao/versao-db-gfsis.txt"
+            SQL_PREFIX="proximaVersao"
+            PROC_DIR="${IDB_DIR}/data/proximaversao/gfsis"
+            SCRIPT_DIR_SEM="$SCRIPT_DIR_GFSIS"
+            PROC_DIR_SCR="${IDB_DIR}/data/proximaversao/scripts/gfsis"
+            ;;
+        2)
+            SQL_DIR="$SQL_DIR_CONTROLE"
+            VER_FILE="${IDB_DIR}/data/historico-proxima-versao/versao-db-controle.txt"
+            SQL_PREFIX="atualizacao"
+            PROC_DIR="${IDB_DIR}/data/proximaversao/controle"
+            SCRIPT_DIR_SEM="$SCRIPT_DIR_CONTROLE"
+            PROC_DIR_SCR="${IDB_DIR}/data/proximaversao/scripts/controle"
+            ;;
+        *)
+            die "Opção inválida."
+            ;;
+    esac
+    mkdir -p "$PROC_DIR"
+    mkdir -p "$(dirname "$VER_FILE")"
+    mkdir -p "$PROC_DIR_SCR"
+
+    echo ""
+    menu "Rodar também os scripts da semana de desenvolvimento (GFSIS-XXXX.sql)?" "Sim" "Não"
+    RODAR_SCRIPTS_SEM=$(($? + 1))
+
+    # ── Verificar se o banco existe localmente
+    _PG_TMP2=$(mktemp)
+    command psql -U "$PG_USER" -tA -o "$_PG_TMP2" -c "SELECT 1 FROM pg_database WHERE datname='${FULL_DBNAME}'" 2>/dev/null
+    _DB_EXISTS=$(tr -d '[:space:]' < "$_PG_TMP2")
+    rm -f "$_PG_TMP2"
+    if [ "$_DB_EXISTS" != "1" ]; then
+        die "Banco '${FULL_DBNAME}' não encontrado no Postgres. Instancie-o antes de atualizar."
+    fi
+
+    # ── Versão atual do banco no registro
+    CURRENT_VER=$(grep "^${DBNAME}=" "$VER_FILE" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')
+    if [ -z "$CURRENT_VER" ]; then
+        echo ""
+        echo "Banco '$DBNAME' não encontrado no registro de versões."
+        read -p "A partir de qual número de versão deseja iniciar? " CURRENT_VER
+        if [ -z "$CURRENT_VER" ] || ! [[ "$CURRENT_VER" =~ ^[0-9]+$ ]]; then
+            die "Versão inválida. Informe apenas números."
+        fi
+    else
+        ok "Versão atual de '$DBNAME': $CURRENT_VER"
+    fi
+
+    # ── Listar arquivos com versão acima da atual
+    echo ""
+    echo "Buscando arquivos de atualização acima da versão ${CURRENT_VER}..."
+
+    declare -a SORTABLE=()
+    while IFS= read -r f; do
+        filename=$(basename "$f")
+        num=$(echo "$filename" | sed -n "s/${SQL_PREFIX}\([0-9][0-9]*\).*/\1/p")
+        [ -z "$num" ] && continue
+        if [ "$((10#$num))" -gt "$((10#$CURRENT_VER))" ]; then
+            SORTABLE+=("${num}|${f}")
+        fi
+    done < <(find "$SQL_DIR" -maxdepth 1 -name "${SQL_PREFIX}*.sql" 2>/dev/null)
+
+    if [ ${#SORTABLE[@]} -eq 0 ]; then
+        echo "Nenhum arquivo de atualização encontrado acima da versão ${CURRENT_VER}."
+        echo ""
+        finalizar
+        exit 0
+    fi
+
+    # ── Ordenar numericamente por versão
+    IFS=$'\n' SORTED_LIST=($(printf '%s\n' "${SORTABLE[@]}" | sort -t'|' -k1,1n))
+    unset IFS
+
+    # ── Detectar arquivos especiais (sufixo após o número) e confirmar inclusão
+    declare -a FINAL_LIST=()
+    for item in "${SORTED_LIST[@]}"; do
+        f="${item#*|}"
+        filename=$(basename "$f")
+        if [[ "$filename" =~ ^${SQL_PREFIX}[0-9]+\.sql$ ]]; then
+            FINAL_LIST+=("$item")
+        else
+            echo ""
+            printf "\e[1;33mArquivo especial detectado: %s\e[0m\n" "$filename"
+            menu "Deseja incluí-lo na atualização?" "Sim" "Não"
+            INC=$(($? + 1))
+            [ "$INC" = "1" ] && FINAL_LIST+=("$item")
+        fi
+    done
+
+    if [ ${#FINAL_LIST[@]} -eq 0 ]; then
+        echo "Nenhum arquivo selecionado para aplicar."
+        echo ""
+        finalizar
+        exit 0
+    fi
+
+    ok "Aplicando ${#FINAL_LIST[@]} arquivo(s) em '${FULL_DBNAME}'..."
+
+    declare -a SUCCESS_LIST=()
+    declare -a FAILED_LIST=()
+    RETRY_EXEC=true
+    ALL_OK=false
+    while $RETRY_EXEC; do
+        RETRY_EXEC=false
+        LAST_OK_NUM=""
+        FIRST_ERR_FILE=""
+        FIRST_ERR_MSG=""
+        SUCCESS_LIST=()
+        FAILED_LIST=()
+
+        echo ""
+        for item in "${FINAL_LIST[@]}"; do
+            num="${item%%|*}"
+            f="${item#*|}"
+            filename=$(basename "$f")
+            OUT_TMP=$(mktemp)
+            PROC_FILE="${PROC_DIR}/${filename}"
+
+            if [ ! -f "$PROC_FILE" ]; then
+                printf "\e[0;90m  ↳ Processando %s...\e[0m\n" "$filename"
+                _processar_sql "$f" "$PROC_FILE"
+                printf "\e[0;90m  ↳ Versão ajustada salva em cache\e[0m\n"
+            else
+                printf "\e[0;90m  ↳ Usando versão ajustada do cache\e[0m\n"
+            fi
+
+            echo "Executando a versão ${num}..."
+            command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$PROC_FILE" > "$OUT_TMP" 2>&1
+            EXIT_CODE=$?
+
+            if [ $EXIT_CODE -eq 0 ]; then
+                ok "${filename} — OK"
+                LAST_OK_NUM="$num"
+                SUCCESS_LIST+=("$filename")
+            else
+                ERR_MSG=$(grep -m1 "ERROR:" "$OUT_TMP" 2>/dev/null || head -1 "$OUT_TMP")
+                printf "\e[1;31mERRO: %s falhou\e[0m\n" "$filename"
+                printf "\e[1;31m  └─ %s\e[0m\n" "$ERR_MSG"
+                FAILED_LIST+=("$filename")
+                if [ -z "$FIRST_ERR_FILE" ]; then
+                    FIRST_ERR_FILE="$filename"
+                    FIRST_ERR_MSG="$ERR_MSG"
+                fi
+            fi
+            echo "Fim da execução da versão ${num}"
+            rm -f "$OUT_TMP"
+        done
+
+        # ── Relatório final
+        echo ""
+        echo "══════════════════════════════════════════════════════════"
+
+        if [ ${#FAILED_LIST[@]} -gt 0 ]; then
+            echo ""
+            printf "\e[1;31mPrimeiro erro detectado:\e[0m\n"
+            printf "\e[1;31m  Arquivo : %s\e[0m\n" "$FIRST_ERR_FILE"
+            printf "\e[1;31m  Mensagem: %s\e[0m\n" "$FIRST_ERR_MSG"
+        fi
+
+        echo ""
+        if [ -n "$LAST_OK_NUM" ]; then
+            if grep -q "^${DBNAME}=" "$VER_FILE" 2>/dev/null; then
+                sed -i "s/^${DBNAME}=.*/${DBNAME}=${LAST_OK_NUM}/" "$VER_FILE"
+            else
+                echo "${DBNAME}=${LAST_OK_NUM}" >> "$VER_FILE"
+            fi
+            ok "Versão de '$DBNAME' atualizada para: ${LAST_OK_NUM}"
+        else
+            printf "\e[1;31mNenhuma atualização aplicada com sucesso. Versão não alterada.\e[0m\n"
+        fi
+
+        echo ""
+        if [ ${#FAILED_LIST[@]} -gt 0 ]; then
+            printf "Pressione \e[1;32mEnter\e[0m para novo processo, \e[1;31mESC\e[0m para fechar ou \e[0;34mR\e[0m para refazer..."
+            while true; do
+                IFS= read -rsn1 key
+                case "$key" in
+                    $'\x1b') echo ""; exit 0 ;;
+                    "") clear; exec bash "$0" ;;
+                    r|R)
+                        echo ""
+                        echo ""
+                        for _ff in "${FAILED_LIST[@]}"; do
+                            rm -f "${PROC_DIR}/${_ff}"
+                        done
+                        ok "Refazendo processamento de ${#FINAL_LIST[@]} arquivo(s)..."
+                        RETRY_EXEC=true
+                        break
+                        ;;
+                esac
+            done
+        else
+            ALL_OK=true
+            break
+        fi
+    done
+
+    if $ALL_OK && [ "$RODAR_SCRIPTS_SEM" = "1" ]; then
+        echo ""
+        echo "══════════════════════════════════════════════════════════"
+        echo ""
+        echo "Rodando scripts da semana de desenvolvimento em '${FULL_DBNAME}'..."
+        echo ""
+
+        declare -a _SCR_SORTABLE=()
+        while IFS= read -r _scrf; do
+            _scrfn=$(basename "$_scrf")
+            _scrn=$(echo "$_scrfn" | sed -n 's/GFSIS-\([0-9][0-9]*\)\.sql/\1/p')
+            [ -z "$_scrn" ] && continue
+            _SCR_SORTABLE+=("${_scrn}|${_scrf}")
+        done < <(find "$SCRIPT_DIR_SEM" -maxdepth 1 -name "GFSIS-*.sql" 2>/dev/null)
+
+        if [ ${#_SCR_SORTABLE[@]} -eq 0 ]; then
+            echo "Nenhum script GFSIS-*.sql encontrado em ${SCRIPT_DIR_SEM}."
+        else
+            IFS=$'\n' _SCR_SORTED=($(printf '%s\n' "${_SCR_SORTABLE[@]}" | sort -t'|' -k1,1n))
+            unset IFS
+
+            printf "\e[1;33mScripts encontrados (%d):\e[0m\n" "${#_SCR_SORTED[@]}"
+            for _scri in "${_SCR_SORTED[@]}"; do
+                printf "  • %s\n" "$(basename "${_scri#*|}")"
+            done
+            echo ""
+
+            for _scri in "${_SCR_SORTED[@]}"; do
+                _scrfn=$(basename "${_scri#*|}")
+                _scrf="${_scri#*|}"
+                _scr_out=$(mktemp)
+                _scr_proc="${PROC_DIR_SCR}/${_scrfn}"
+
+                if [ ! -f "$_scr_proc" ]; then
+                    printf "\e[0;90m  ↳ Processando %s...\e[0m\n" "$_scrfn"
+                    _processar_sql "$_scrf" "$_scr_proc"
+                    printf "\e[0;90m  ↳ Versão ajustada salva em cache\e[0m\n"
+                else
+                    printf "\e[0;90m  ↳ Usando versão ajustada do cache\e[0m\n"
+                fi
+
+                echo "Executando ${_scrfn}..."
+                command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$_scr_proc" > "$_scr_out" 2>&1
+                _scr_exit=$?
+
+                if [ $_scr_exit -eq 0 ]; then
+                    ok "${_scrfn} — OK"
+                else
+                    _scr_err=$(grep -m1 "ERROR:" "$_scr_out" 2>/dev/null || head -1 "$_scr_out")
+                    printf "\e[1;31mERRO: %s falhou\e[0m\n" "$_scrfn"
+                    printf "\e[1;31m  └─ %s\e[0m\n" "$_scr_err"
+                fi
+                echo "Fim da execução de ${_scrfn}"
+                rm -f "$_scr_out"
+            done
+        fi
+    fi
+
+    finalizar
+    exit 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Função: rodar script de ambiente de homologação (homg.txt / homgc.txt)
+# ══════════════════════════════════════════════════════════════════════════════
+_acao_rodar_homologacao() {
+    menu "Sistema:" "gfsis  (homg.sql)" "gfsiscontrole  (homgc.txt)"
+    SIS_HOM=$(($? + 1))
+    case "$SIS_HOM" in
+        1) HOM_FILE="${LOCAL_BACKUP_GFSIS}/homg.txt" ;;
+        2) HOM_FILE="${LOCAL_BACKUP_CONTROLE}/homgc.txt" ;;
+        *) echo "Opção inválida."; finalizar; exit 0 ;;
+    esac
+    if [ -f "$HOM_FILE" ]; then
+        echo "Rodando: $HOM_FILE"
+        command psql -U "$PG_USER" -d "$FULL_DBNAME" -f "$HOM_FILE"
+        [ $? -ne 0 ] && die "Falha ao rodar o arquivo de atualização."
+        echo ""
+        ok "Atualização concluída para '$FULL_DBNAME'."
+    else
+        echo "Arquivo não encontrado: $HOM_FILE"
+    fi
+    echo ""
+    finalizar
+    exit 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Dispatch do menu principal
+# ══════════════════════════════════════════════════════════════════════════════
+# Opção 2 do menu principal: limpar cache (não depende do banco existir)
+if [ "$ACAO_PRINCIPAL" = "2" ]; then
+    _acao_limpar_cache
+fi
+
+# Opção 1 do menu principal: Instanciar/Gerenciar banco
+DROP_DB_BEFORE=false
+_PG_TMP=$(mktemp)
+command psql -U "$PG_USER" -tA -o "$_PG_TMP" -c "SELECT 1 FROM pg_database WHERE datname='${FULL_DBNAME}'" 2>/dev/null
+_DB_CHECK=$(tr -d '[:space:]' < "$_PG_TMP")
+rm -f "$_PG_TMP"
+if [ "$_DB_CHECK" = "1" ]; then
+    menu "O banco '$FULL_DBNAME' já existe no Postgres. O que deseja fazer?" \
+        "Excluir e recriar o banco" \
+        "Rodar script de ambiente de homologação" \
+        "Atualizar \"proximaversao\"" \
+        "Rodar scripts das demandas semanais" \
+        "Verificar/configurar standalone.xml e hosts" \
+        "Cancelar"
+    DB_ACTION=$(($? + 1))
+    case "$DB_ACTION" in
+        1) DROP_DB_BEFORE=true ;;
+        2) _acao_rodar_homologacao ;;
+        3) _acao_atualizar_proxima_versao ;;
+        4) _acao_rodar_scripts_semana ;;
+        5) _acao_standalone ;;
+        *)
+            echo "Operação cancelada."
+            finalizar
+            exit 0
+            ;;
+    esac
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 2. Data do backup
+# ══════════════════════════════════════════════════════════════════════════════
+echo ""
+read -p "Data do backup (dd/MM/yyyy) — Enter para ontem: " DATA_INPUT
+
+if [ -z "$DATA_INPUT" ]; then
+    BACKUP_DATE=$(date -d "yesterday" +%Y-%m-%d)
+    echo "Usando data de ontem: $(date -d "yesterday" +%d/%m/%Y)"
+else
+    # Converte dd/MM/yyyy → yyyy-MM-dd
+    BACKUP_DATE=$(date -d "$(echo "$DATA_INPUT" | sed 's|\([0-9]*\)/\([0-9]*\)/\([0-9]*\)|\3-\2-\1|')" +%Y-%m-%d 2>/dev/null)
+    if [ -z "$BACKUP_DATE" ]; then
+        die "Data inválida: '$DATA_INPUT'. Use o formato dd/MM/yyyy."
+    fi
+fi
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 2. Sistema
+# ══════════════════════════════════════════════════════════════════════════════
+menu "Sistema:" \
+    "gfsis          (pasta: certificado | update: homg.txt)" \
+    "gfsiscontrole  (pasta: controle    | update: homgc.txt)"
+SISTEMA_CHOICE=$(($? + 1))
+
+case "$SISTEMA_CHOICE" in
+    1)
+        LOCAL_FOLDER="$LOCAL_BACKUP_GFSIS"
+        UPDATE_SQL="homg.txt"
+
+        # ── Busca número da BD no Excel (ou solicita manualmente)
+        echo ""
+        if [ -n "$EXCEL_PATH" ]; then
+            echo "Buscando BD no Excel..."
+            BD_NUM=$(powershell.exe -NoProfile -NonInteractive -Command "
+\$excel = New-Object -ComObject Excel.Application
+\$excel.Visible = \$false
+\$excel.DisplayAlerts = \$false
+\$wb = \$excel.Workbooks.Open('${EXCEL_PATH}')
+\$sheet = \$wb.Sheets.Item('Banco')
+\$found = ''
+\$lastRow = \$sheet.UsedRange.Rows.Count + 1
+for (\$col = 1; \$col -le 9; \$col++) {
+    for (\$row = 2; \$row -le \$lastRow; \$row++) {
+        \$val = \$sheet.Cells.Item(\$row, \$col).Text
+        if (\$val -ieq '$DBNAME') { \$found = \$col.ToString(); break }
+    }
+    if (\$found) { break }
+}
+\$wb.Close(\$false)
+\$excel.Quit()
+[System.Runtime.Interopservices.Marshal]::ReleaseComObject(\$excel) | Out-Null
+Write-Output \$found
+" 2>/dev/null | tr -d '\r\n ')
+            if [ -n "$BD_NUM" ]; then
+                ok "BD encontrada: bd${BD_NUM}"
+            else
+                printf "\e[1;33mBanco '%s' não encontrado no Excel.\e[0m\n" "$DBNAME"
+            fi
+        fi
+
+        if [ -z "$BD_NUM" ]; then
+            read -p "Informe o número da BD manualmente (ex: 5): " BD_NUM
+            if [ -z "$BD_NUM" ]; then
+                die "Número da BD não informado."
+            fi
+        fi
+
+        REMOTE_FOLDER="/backup/gfsis/backup/bd${BD_NUM}"
+        SSH_CMD="getbackup bd${BD_NUM} ${BACKUP_DATE} ${FULL_DBNAME}"
+        ;;
+    2)
+        LOCAL_FOLDER="$LOCAL_BACKUP_CONTROLE"
+        UPDATE_SQL="homgc.txt"
+        REMOTE_FOLDER="/backup/gfsis/backup/controle"
+        SSH_CMD="getbackupcontrole ${FULL_DBNAME} ${BACKUP_DATE}"
+        ;;
+    *)
+        die "Opção inválida: '$SISTEMA_CHOICE'. Use 1 ou 2."
+        ;;
+esac
+
+mkdir -p "$LOCAL_FOLDER"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 3. Verificar se arquivo já existe localmente
+# ══════════════════════════════════════════════════════════════════════════════
+LOCAL_DUMP=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.dump" 2>/dev/null | head -1)
+LOCAL_SQL=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.sql"  2>/dev/null | head -1)
+LOCAL_GZ=$(find   "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.gz"   2>/dev/null | head -1)
+
+if [ -n "$LOCAL_DUMP" ] || [ -n "$LOCAL_SQL" ] || [ -n "$LOCAL_GZ" ]; then
+    FOUND_FILE="${LOCAL_DUMP:-${LOCAL_SQL:-$LOCAL_GZ}}"
+    echo ""
+    echo "Arquivo já existe localmente: $FOUND_FILE"
+    menu "O que deseja fazer?" \
+        "Usar arquivo existente e pular o download" \
+        "Baixar o backup novamente do servidor"
+    LOCAL_CHOICE=$(($? + 1))
+    case "$LOCAL_CHOICE" in
+        2) SKIP_DOWNLOAD="n" ;;
+        *) SKIP_DOWNLOAD="S" ;;
+    esac
+else
+    SKIP_DOWNLOAD="n"
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 4. SSH: baixar backup no servidor .50 (se necessário)
+# ══════════════════════════════════════════════════════════════════════════════
+if [[ "$SKIP_DOWNLOAD" =~ ^[Ss]$ ]]; then
+    ok "Download pulado. Usando arquivo local existente."
+else
+    echo ""
+    echo "Verificando se backup já existe no servidor..."
+    REMOTE_FILE=$(echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch "${SSH_USER}@${SSH_HOST}" \
+        "bash -l -c 'ls ${REMOTE_FOLDER}/${FULL_DBNAME}-${BACKUP_DATE}* 2>/dev/null | head -1'" 2>/dev/null | tr -d '\r\n')
+
+    if [ -n "$REMOTE_FILE" ]; then
+        ok "Arquivo já existe no servidor: $REMOTE_FILE"
+    else
+        echo "Arquivo não encontrado no servidor. Iniciando download do backup..."
+        echo "Comando: $SSH_CMD"
+        echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch "${SSH_USER}@${SSH_HOST}" "bash -l -c '${SSH_CMD}'"
+
+        if [ $? -ne 0 ]; then
+            die "Falha ao executar o comando remoto no servidor ${SSH_HOST}."
+        fi
+    fi
+
+    # ── pscp: baixar arquivo do .50 para a máquina local
+    echo ""
+    echo "Baixando arquivo de ${REMOTE_FOLDER} para ${LOCAL_FOLDER}..."
+
+    "$PSCP" -pw "$SSH_PASS" -sftp \
+        "${SSH_USER}@${SSH_HOST}:${REMOTE_FOLDER}/${FULL_DBNAME}*" \
+        "${LOCAL_FOLDER}/"
+
+    if [ $? -ne 0 ]; then
+        die "Falha ao baixar o arquivo via pscp de ${REMOTE_FOLDER}."
+    fi
+
+    # ── descomprimir .gz se necessário
+    GZ_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.gz" 2>/dev/null | head -1)
+    if [ -n "$GZ_FILE" ]; then
+        echo "Descomprimindo: $GZ_FILE"
+        gunzip -f "$GZ_FILE"
+        [ $? -ne 0 ] && die "Falha ao descomprimir $GZ_FILE."
+    fi
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 5. Postgres: criar banco
+# ══════════════════════════════════════════════════════════════════════════════
+echo ""
+if $DROP_DB_BEFORE; then
+    echo "Encerrando conexões ativas em '$FULL_DBNAME'..."
+    command psql -U "$PG_USER" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${FULL_DBNAME}' AND pid <> pg_backend_pid();" > /dev/null 2>&1
+    echo "Excluindo banco '$FULL_DBNAME'..."
+    dropdb -U "$PG_USER" "$FULL_DBNAME"
+    [ $? -ne 0 ] && die "Falha ao excluir o banco ${FULL_DBNAME}."
+fi
+echo "Criando banco '$FULL_DBNAME'..."
+createdb -U "$PG_USER" "$FULL_DBNAME"
+[ $? -ne 0 ] && echo "Aviso: banco pode já existir. Continuando..."
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 6. Postgres: restaurar backup
+# ══════════════════════════════════════════════════════════════════════════════
+DUMP_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.dump" 2>/dev/null | head -1)
+SQL_FILE=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.sql"  2>/dev/null | head -1)
+
+echo ""
+if [ -n "$DUMP_FILE" ]; then
+    ok "Restaurando dump: $DUMP_FILE"
+    pg_restore --clean --if-exists -U "$PG_USER" -d "$FULL_DBNAME" "$DUMP_FILE"
+    [ $? -ne 0 ] && die "Falha no pg_restore para o banco '${FULL_DBNAME}'."
+elif [ -n "$SQL_FILE" ]; then
+    ok "Restaurando SQL: $SQL_FILE"
+    command psql -U "$PG_USER" -d "$FULL_DBNAME" -f "$SQL_FILE"
+    [ $? -ne 0 ] && die "Falha no psql restore para o banco '${FULL_DBNAME}'."
+else
+    die "Nenhum arquivo encontrado em '${LOCAL_FOLDER}' para '${DBNAME}'. Verifique se o download foi concluído."
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 7. Postgres: rodar atualização
+# ══════════════════════════════════════════════════════════════════════════════
+UPDATE_FILE="${LOCAL_FOLDER}/${UPDATE_SQL}"
+echo ""
+if [ -f "$UPDATE_FILE" ]; then
+    ok "Rodando atualização: $UPDATE_FILE"
+    command psql -U "$PG_USER" -d "$FULL_DBNAME" -f "$UPDATE_FILE"
+    [ $? -ne 0 ] && die "Falha ao rodar a atualização '${UPDATE_SQL}'."
+else
+    die "Arquivo de atualização não encontrado: ${UPDATE_FILE}"
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 8. WildFly: verificar/adicionar datasource no standalone.xml
+# ══════════════════════════════════════════════════════════════════════════════
+case "$SISTEMA_CHOICE" in
+    1) STANDALONE_WIN="$STANDALONE_GFSIS_WIN" ;;
+    2) STANDALONE_WIN="$STANDALONE_CONTROLE_WIN" ;;
+esac
+
+echo ""
+echo "Verificando datasource no standalone.xml..."
+
+cat > /tmp/add_datasource.ps1 << 'PSEOF'
+param([string]$StandaloneFile, [string]$DbName, [string]$PgUser, [string]$PgPassword)
+
+if (-not (Test-Path $StandaloneFile)) {
+    Write-Host "ERRO: Arquivo nao encontrado: $StandaloneFile"
+    exit 1
+}
+
+$fullDbName = "gestaofacil_$DbName"
+$content = [System.IO.File]::ReadAllText($StandaloneFile, [System.Text.Encoding]::UTF8)
+
+if ($content -match [regex]::Escape($fullDbName)) {
+    Write-Host "Datasource ja existe para $fullDbName"
+} else {
+    $newDS = @"
+
+                <datasource jndi-name="java:/${DbName}_gestaofacil_PostgreSQLDS" pool-name="gestaofacil_${DbName}" enabled="true" use-java-context="true">
+                    <connection-url>jdbc:postgresql://localhost/gestaofacil_${DbName}</connection-url>
+                    <driver>org.postgresql</driver>
+                    <pool>
+                        <min-pool-size>0</min-pool-size>
+                        <max-pool-size>100</max-pool-size>
+                    </pool>
+                    <security>
+                        <user-name>$PgUser</user-name>
+                        <password>$PgPassword</password>
+                    </security>
+                </datasource>
+"@
+    $content = $content -replace '</datasources>', ($newDS + "`r`n            </datasources>")
+    [System.IO.File]::WriteAllText($StandaloneFile, $content, [System.Text.Encoding]::UTF8)
+    Write-Host "ADICIONADO: Datasource criado para $fullDbName no standalone.xml"
+}
+PSEOF
+
+powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_datasource.ps1)" \
+    -StandaloneFile "$STANDALONE_WIN" -DbName "$DBNAME" -PgUser "$PG_USER" -PgPassword "$PG_PASSWORD"
+
+[ $? -ne 0 ] && die "Falha ao configurar o standalone.xml."
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 9. Hosts: verificar/adicionar entrada para [nome].localhost
+# ══════════════════════════════════════════════════════════════════════════════
+echo ""
+echo "Verificando arquivo hosts..."
+
+cat > /tmp/add_host.ps1 << 'PSEOF'
+param([string]$HostName)
+
+$hostsFile = "C:\Windows\System32\drivers\etc\hosts"
+$entry = "127.0.0.1`t$HostName.localhost"
+$content = [System.IO.File]::ReadAllText($hostsFile, [System.Text.Encoding]::UTF8)
+
+if ($content -match [regex]::Escape("$HostName.localhost")) {
+    Write-Host "Entrada ja existe no hosts: $HostName.localhost"
+} else {
+    [System.IO.File]::AppendAllText($hostsFile, "`r`n$entry", [System.Text.Encoding]::UTF8)
+    Write-Host "ADICIONADO: $entry no arquivo hosts"
+}
+PSEOF
+
+powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_host.ps1)" \
+    -HostName "$DBNAME"
+
+if [ $? -ne 0 ]; then
+    echo "AVISO: Falha ao editar o arquivo hosts."
+    echo "       Execute o Git Bash como Administrador para que isso funcione automaticamente."
+fi
+
+echo ""
+ok "Processo concluído com sucesso para o banco '${FULL_DBNAME}'."
+finalizar

@@ -12,7 +12,7 @@ Ferramenta de linha de comando para automatizar o provisionamento de bancos de d
 | **PuTTY** (plink + pscp) | Acesso SSH e transferência de arquivos do servidor de backup |
 | **PostgreSQL** | `psql`, `createdb`, `dropdb`, `pg_restore` no PATH |
 | **WildFly** | Para injeção do datasource no `standalone.xml` |
-| **Microsoft Excel** | Apenas para a busca automática de número de BD (via COM) |
+| **Microsoft Excel** | Apenas para gerar o cache de número de BD a partir da planilha (via COM); usado uma vez por cache, depois a busca lê o arquivo em `data/` |
 
 ---
 
@@ -64,6 +64,7 @@ Após informar o nome do banco (ex: `certificaminas`), o menu oferece duas açõ
 O que deseja fazer?
   1) Instanciar/Gerenciar banco
   2) Limpar arquivos "proxima-versao" manipulados (cache)
+  3) Atualizar cache da planilha (Banco)
 ```
 
 A opção **1) Instanciar/Gerenciar banco** verifica se o banco já existe no Postgres local:
@@ -93,7 +94,7 @@ Fluxo completo de provisionamento de uma instância do zero:
    - Se já existir, é exibido o submenu de gerenciamento (ver acima); a opção "Excluir e recriar o banco" marca o banco para exclusão e segue este fluxo
 2. **Pergunta a data do backup** (formato `dd/MM/yyyy` — Enter = ontem)
 3. **Seleciona o sistema**: `gfsis` ou `gfsiscontrole`
-   - Para `gfsis`: consulta o Excel `Alocação Servidores.xlsx` para descobrir o número da BD (ex: `bd6`) — se `EXCEL_PATH` não estiver configurado, solicita o número manualmente
+   - Para `gfsis`: descobre o número da BD (ex: `bd6`) a partir de um **cache** da planilha `Alocação Servidores.xlsx` (aba "Banco"). O cache é gerado na primeira busca (lendo o Excel uma única vez) e salvo em `data/planilha-banco-cache.txt`; nas próximas vezes a busca é instantânea (sem abrir o Excel). O idb **sugere** a BD da instância digitada — **Enter aceita** a sugestão ou você digita outro número. Se `EXCEL_PATH` não estiver configurado ou não houver correspondência, solicita o número manualmente. Use a opção **3) Atualizar cache da planilha** do menu principal para reconstruir o cache quando a planilha mudar
 4. **Verifica se o backup já existe localmente** — pergunta se quer usar ou baixar novamente
 5. **Acessa o servidor de backup via SSH** (plink) para verificar/acionar o download do arquivo no S3
 6. **Baixa o arquivo** via pscp (SFTP) para a pasta local de backup
@@ -102,6 +103,7 @@ Fluxo completo de provisionamento de uma instância do zero:
 9. **Roda o script de atualização** (arquivo definido no `.env`: `HOMOLOG_FILE_GFSIS` ou `HOMOLOG_FILE_CONTROLE`)
 10. **Injeta o datasource** no `standalone.xml` do WildFly (se ainda não existir)
 11. **Adiciona a entrada** no arquivo `hosts` do Windows (`127.0.0.1  nome.localhost`)
+12. **Oferece aplicar a próxima-versão e os scripts da semana** na base recém-subida — em duas perguntas independentes (Sim/Não cada). Como a base restaurada reflete produção, ela costuma estar sem as migrações ainda não liberadas (próxima-versão) e sem os scripts de teste da semana (`GFSIS-XXXX.sql`); este passo evita erros logo após subir a base. O sistema já é o escolhido no passo 3 (não pergunta de novo).
 
 ---
 
@@ -213,6 +215,14 @@ Remove todos os arquivos SQL processados armazenados em `data/proximaversao/`, f
 
 ---
 
+### Atualizar cache da planilha (Banco)
+
+> Menu principal → opção **3** (sempre disponível, não depende do banco existir).
+
+Lê a aba **"Banco"** da planilha em `EXCEL_PATH` e (re)gera o cache `data/planilha-banco-cache.txt`, usado para descobrir/sugerir o número da BD de cada instância no fluxo `gfsis`. O cache também é criado automaticamente na primeira busca; use esta opção para forçar a atualização depois que a planilha mudar. Formato do cache: uma linha por BD, `N-instancia1,instancia2,...`. Se `EXCEL_PATH` estiver vazio, apenas avisa.
+
+---
+
 ### Verificar/configurar standalone.xml e hosts
 
 > Submenu de gerenciamento → opção **5** (disponível apenas quando o banco já existe).
@@ -257,6 +267,7 @@ C:\idb\
     ├── historico-proxima-versao/
     │   ├── versao-db-gfsis.txt     ← versões aplicadas por banco (gfsis)
     │   └── versao-db-controle.txt  ← versões aplicadas por banco (controle)
+    ├── planilha-banco-cache.txt ← cache instância→BD gerado da aba "Banco"
     └── proximaversao/
         ├── gfsis/      ← cache dos SQLs de proximaVersão processados
         ├── controle/   ← cache dos SQLs de atualizacao processados

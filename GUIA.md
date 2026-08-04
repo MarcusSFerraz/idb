@@ -211,7 +211,10 @@ Nome do banco:
 O que deseja fazer?
   1) Instanciar/Gerenciar banco
   2) Limpar arquivos "proxima-versao" manipulados (cache)
+  3) Atualizar cache da planilha (Banco)
 ```
+
+> A opção **3** relê a aba "Banco" da planilha (`EXCEL_PATH`) e regenera o cache usado para sugerir o número da BD. Use quando a planilha for atualizada.
 
 Escolha **`1) Instanciar/Gerenciar banco`**. A partir daí, o idb verifica se `gestaofacil_meucliente` **já existe** no seu PostgreSQL:
 
@@ -236,7 +239,7 @@ Sistema:
 
 Escolha o sistema. Isso define de qual pasta do servidor o backup vem e qual script de homologação será aplicado no final.
 
-- Para **`gfsis`**, o idb tenta descobrir o **número da BD** (ex.: `bd7`) automaticamente na planilha `Alocação Servidores.xlsx`. Se a planilha não estiver configurada (`EXCEL_PATH` vazio) ou o banco não for encontrado nela, ele pergunta o número manualmente.
+- Para **`gfsis`**, o idb descobre o **número da BD** (ex.: `bd7`) a partir de um cache da planilha `Alocação Servidores.xlsx` (aba "Banco"). Na primeira vez ele lê o Excel e grava `data/planilha-banco-cache.txt`; nas próximas a busca é instantânea. Ele **sugere** a BD da instância — pressione **Enter** para aceitar ou digite outro número. Se `EXCEL_PATH` estiver vazio ou não houver correspondência, ele pergunta o número manualmente. (Para forçar a releitura da planilha, use a opção **3** do menu principal.)
 
 ### Passo 5 — Verificação e download do backup
 
@@ -288,7 +291,26 @@ ADICIONADO: 127.0.0.1  meucliente.localhost no arquivo hosts
 - Injeta o **datasource** correspondente no `standalone.xml` do WildFly (se ainda não existir).
 - Adiciona a entrada **`127.0.0.1  meucliente.localhost`** no arquivo `hosts` do Windows (se ainda não existir).
 
-### Passo 9 — Conclusão
+### Passo 9 — Próxima-versão e scripts da semana (opcional)
+
+```text
+Rodar a próxima-versão agora em 'gestaofacil_meucliente'?
+  > Sim
+    Não
+
+Rodar os scripts da semana (GFSIS-XXXX.sql) agora em 'gestaofacil_meucliente'?
+  > Sim
+    Não
+```
+
+A base recém-subida reflete o estado de **produção**, que costuma estar **atrás** das migrações ainda não liberadas (a **próxima-versão**) e **sem** os scripts de teste da semana. Para evitar erros logo após subir a base, o idb pergunta — em **dois passos independentes** — se você quer aplicá-los agora:
+
+- **Próxima-versão**: aplica os arquivos de atualização acima da versão registrada (usa `versao-db-*.txt`; pergunta a versão inicial só se o banco ainda não estiver registrado).
+- **Scripts da semana**: roda os `GFSIS-XXXX.sql`. Rodam independentemente da próxima-versão — se você responder Não à primeira e Sim à segunda, só os scripts da semana são aplicados.
+
+O sistema (gfsis/gfsiscontrole) é o mesmo já escolhido no Passo 4, sem perguntar de novo.
+
+### Passo 10 — Conclusão
 
 ```text
 ✔ Processo concluído com sucesso para o banco 'gestaofacil_meucliente'.
@@ -372,7 +394,7 @@ Sim. O idb precisa de privilégio elevado para editar o `hosts` e o `standalone.
 Isso foi corrigido: o idb agora se limita a **um único arquivo, o da data informada**, tanto no download do servidor quanto para a sua máquina, e remove backups antigos do mesmo banco na pasta local antes de baixar.
 
 **Preciso preencher a planilha do Excel?**
-Não é obrigatório. Se você pular o campo `EXCEL_PATH`, o idb apenas perguntará o número da BD manualmente quando precisar.
+Não é obrigatório. Se você pular o campo `EXCEL_PATH`, o idb apenas perguntará o número da BD manualmente quando precisar. Se preencher, o idb lê a planilha uma vez, monta um cache em `data/planilha-banco-cache.txt` e passa a sugerir a BD da instância (Enter aceita a sugestão) — bem mais rápido que abrir o Excel toda vez.
 
 ---
 

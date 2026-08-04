@@ -433,7 +433,8 @@ FULL_DBNAME="gestaofacil_${DBNAME}"
 
 menu "O que deseja fazer?" \
     "Instanciar/Gerenciar banco" \
-    "Limpar arquivos \"proxima-versao\" manipulados (cache)"
+    "Limpar arquivos \"proxima-versao\" manipulados (cache)" \
+    "Atualizar cache da planilha (Banco)"
 ACAO_PRINCIPAL=$(($? + 1))
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -646,15 +647,13 @@ PSEOF
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Função: atualizar "proximaversao"
+# Helpers de proximaversao / scripts da semana
 # ══════════════════════════════════════════════════════════════════════════════
-_acao_atualizar_proxima_versao() {
-    menu "Sistema:" \
-        "gfsis" \
-        "gfsiscontrole"
-    SIS_VER=$(($? + 1))
-
-    case "$SIS_VER" in
+# Define os caminhos por sistema (1=gfsis, 2=gfsiscontrole) e cria os diretórios
+# de cache. Reutilizado pela ação de proximaversao, pela ação de scripts da
+# semana e pelo fluxo pós-restore.
+_definir_paths_sistema() {
+    case "$1" in
         1)
             SQL_DIR="$SQL_DIR_GFSIS"
             VER_FILE="${IDB_DIR}/data/historico-proxima-versao/versao-db-gfsis.txt"
@@ -678,10 +677,15 @@ _acao_atualizar_proxima_versao() {
     mkdir -p "$PROC_DIR"
     mkdir -p "$(dirname "$VER_FILE")"
     mkdir -p "$PROC_DIR_SCR"
+}
 
-    echo ""
-    menu "Rodar também os scripts da semana de desenvolvimento (GFSIS-XXXX.sql)?" "Sim" "Não"
-    RODAR_SCRIPTS_SEM=$(($? + 1))
+# ══════════════════════════════════════════════════════════════════════════════
+# Worker: aplica os arquivos de proximaversao no banco. Não pede sistema e não
+# chama finalizar/exit (usa return). Assume que _definir_paths_sistema já rodou.
+# Define ALL_OK=true quando todos os arquivos foram aplicados com sucesso.
+# ══════════════════════════════════════════════════════════════════════════════
+_run_proxima_versao() {
+    ALL_OK=false
 
     # ── Verificar se o banco existe localmente
     _PG_TMP2=$(mktemp)
@@ -722,8 +726,7 @@ _acao_atualizar_proxima_versao() {
     if [ ${#SORTABLE[@]} -eq 0 ]; then
         echo "Nenhum arquivo de atualização encontrado acima da versão ${CURRENT_VER}."
         echo ""
-        finalizar
-        exit 0
+        return 0
     fi
 
     # ── Ordenar numericamente por versão
@@ -749,8 +752,7 @@ _acao_atualizar_proxima_versao() {
     if [ ${#FINAL_LIST[@]} -eq 0 ]; then
         echo "Nenhum arquivo selecionado para aplicar."
         echo ""
-        finalizar
-        exit 0
+        return 0
     fi
 
     ok "Aplicando ${#FINAL_LIST[@]} arquivo(s) em '${FULL_DBNAME}'..."
@@ -853,63 +855,91 @@ _acao_atualizar_proxima_versao() {
             break
         fi
     done
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Worker: roda os scripts da semana (GFSIS-*.sql). Não pede sistema e não chama
+# finalizar/exit (usa return). Assume que _definir_paths_sistema já rodou.
+# ══════════════════════════════════════════════════════════════════════════════
+_run_scripts_semana() {
+    echo ""
+    echo "══════════════════════════════════════════════════════════"
+    echo ""
+    echo "Rodando scripts da semana de desenvolvimento em '${FULL_DBNAME}'..."
+    echo ""
+
+    declare -a _SCR_SORTABLE=()
+    while IFS= read -r _scrf; do
+        _scrfn=$(basename "$_scrf")
+        _scrn=$(echo "$_scrfn" | sed -n 's/GFSIS-\([0-9][0-9]*\)\.sql/\1/p')
+        [ -z "$_scrn" ] && continue
+        _SCR_SORTABLE+=("${_scrn}|${_scrf}")
+    done < <(find "$SCRIPT_DIR_SEM" -maxdepth 1 -name "GFSIS-*.sql" 2>/dev/null)
+
+    if [ ${#_SCR_SORTABLE[@]} -eq 0 ]; then
+        echo "Nenhum script GFSIS-*.sql encontrado em ${SCRIPT_DIR_SEM}."
+        return 0
+    fi
+
+    IFS=$'\n' _SCR_SORTED=($(printf '%s\n' "${_SCR_SORTABLE[@]}" | sort -t'|' -k1,1n))
+    unset IFS
+
+    printf "\e[1;33mScripts encontrados (%d):\e[0m\n" "${#_SCR_SORTED[@]}"
+    for _scri in "${_SCR_SORTED[@]}"; do
+        printf "  • %s\n" "$(basename "${_scri#*|}")"
+    done
+    echo ""
+
+    for _scri in "${_SCR_SORTED[@]}"; do
+        _scrfn=$(basename "${_scri#*|}")
+        _scrf="${_scri#*|}"
+        _scr_out=$(mktemp)
+        _scr_proc="${PROC_DIR_SCR}/${_scrfn}"
+
+        if [ ! -f "$_scr_proc" ]; then
+            printf "\e[0;90m  ↳ Processando %s...\e[0m\n" "$_scrfn"
+            _processar_sql "$_scrf" "$_scr_proc"
+            printf "\e[0;90m  ↳ Versão ajustada salva em cache\e[0m\n"
+        else
+            printf "\e[0;90m  ↳ Usando versão ajustada do cache\e[0m\n"
+        fi
+
+        echo "Executando ${_scrfn}..."
+        command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$_scr_proc" > "$_scr_out" 2>&1
+        _scr_exit=$?
+
+        if [ $_scr_exit -eq 0 ]; then
+            ok "${_scrfn} — OK"
+        else
+            _scr_err=$(grep -m1 "ERROR:" "$_scr_out" 2>/dev/null || head -1 "$_scr_out")
+            printf "\e[1;31mERRO: %s falhou\e[0m\n" "$_scrfn"
+            printf "\e[1;31m  └─ %s\e[0m\n" "$_scr_err"
+        fi
+        echo "Fim da execução de ${_scrfn}"
+        rm -f "$_scr_out"
+    done
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Ação de menu: atualizar "proximaversao" (pergunta o sistema e, opcionalmente,
+# roda os scripts da semana em seguida).
+# ══════════════════════════════════════════════════════════════════════════════
+_acao_atualizar_proxima_versao() {
+    menu "Sistema:" \
+        "gfsis" \
+        "gfsiscontrole"
+    SIS_VER=$(($? + 1))
+
+    _definir_paths_sistema "$SIS_VER"
+
+    echo ""
+    menu "Rodar também os scripts da semana de desenvolvimento (GFSIS-XXXX.sql)?" "Sim" "Não"
+    RODAR_SCRIPTS_SEM=$(($? + 1))
+
+    _run_proxima_versao
 
     if $ALL_OK && [ "$RODAR_SCRIPTS_SEM" = "1" ]; then
-        echo ""
-        echo "══════════════════════════════════════════════════════════"
-        echo ""
-        echo "Rodando scripts da semana de desenvolvimento em '${FULL_DBNAME}'..."
-        echo ""
-
-        declare -a _SCR_SORTABLE=()
-        while IFS= read -r _scrf; do
-            _scrfn=$(basename "$_scrf")
-            _scrn=$(echo "$_scrfn" | sed -n 's/GFSIS-\([0-9][0-9]*\)\.sql/\1/p')
-            [ -z "$_scrn" ] && continue
-            _SCR_SORTABLE+=("${_scrn}|${_scrf}")
-        done < <(find "$SCRIPT_DIR_SEM" -maxdepth 1 -name "GFSIS-*.sql" 2>/dev/null)
-
-        if [ ${#_SCR_SORTABLE[@]} -eq 0 ]; then
-            echo "Nenhum script GFSIS-*.sql encontrado em ${SCRIPT_DIR_SEM}."
-        else
-            IFS=$'\n' _SCR_SORTED=($(printf '%s\n' "${_SCR_SORTABLE[@]}" | sort -t'|' -k1,1n))
-            unset IFS
-
-            printf "\e[1;33mScripts encontrados (%d):\e[0m\n" "${#_SCR_SORTED[@]}"
-            for _scri in "${_SCR_SORTED[@]}"; do
-                printf "  • %s\n" "$(basename "${_scri#*|}")"
-            done
-            echo ""
-
-            for _scri in "${_SCR_SORTED[@]}"; do
-                _scrfn=$(basename "${_scri#*|}")
-                _scrf="${_scri#*|}"
-                _scr_out=$(mktemp)
-                _scr_proc="${PROC_DIR_SCR}/${_scrfn}"
-
-                if [ ! -f "$_scr_proc" ]; then
-                    printf "\e[0;90m  ↳ Processando %s...\e[0m\n" "$_scrfn"
-                    _processar_sql "$_scrf" "$_scr_proc"
-                    printf "\e[0;90m  ↳ Versão ajustada salva em cache\e[0m\n"
-                else
-                    printf "\e[0;90m  ↳ Usando versão ajustada do cache\e[0m\n"
-                fi
-
-                echo "Executando ${_scrfn}..."
-                command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$_scr_proc" > "$_scr_out" 2>&1
-                _scr_exit=$?
-
-                if [ $_scr_exit -eq 0 ]; then
-                    ok "${_scrfn} — OK"
-                else
-                    _scr_err=$(grep -m1 "ERROR:" "$_scr_out" 2>/dev/null || head -1 "$_scr_out")
-                    printf "\e[1;31mERRO: %s falhou\e[0m\n" "$_scrfn"
-                    printf "\e[1;31m  └─ %s\e[0m\n" "$_scr_err"
-                fi
-                echo "Fim da execução de ${_scrfn}"
-                rm -f "$_scr_out"
-            done
-        fi
+        _run_scripts_semana
     fi
 
     finalizar
@@ -943,11 +973,178 @@ _acao_rodar_homologacao() {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Cache da planilha de servidores (aba "Banco") + sugestão de BD por instância
+# ══════════════════════════════════════════════════════════════════════════════
+# Arquivo de cache dentro de data/ (ignorado pelo git).
+_PLANILHA_CACHE="${IDB_DIR}/data/planilha-banco-cache.txt"
+
+# Reconstrói o cache lendo APENAS a aba "Banco" do Excel (EXCEL_PATH). Gera uma
+# linha por BD no formato "N-inst1,inst2,...". Retorna 0 se o cache foi escrito
+# e não está vazio.
+_construir_cache_planilha() {
+    [ -z "$EXCEL_PATH" ] && return 1
+    if [ ! -f "$EXCEL_PATH" ]; then
+        printf "\e[1;33mPlanilha não encontrada em: %s\e[0m\n" "$EXCEL_PATH"
+        return 1
+    fi
+
+    mkdir -p "${IDB_DIR}/data"
+    local _cache_win
+    _cache_win="$(cygpath -w "$_PLANILHA_CACHE")"
+
+    cat > /tmp/idb_dump_banco.ps1 << 'PSEOF'
+param([string]$ExcelPath, [string]$OutFile)
+$ErrorActionPreference = 'Stop'
+$excel = $null; $wb = $null; $sheet = $null
+try {
+    if (-not (Test-Path -LiteralPath $ExcelPath)) { exit 2 }
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    # ReadOnly: abre mesmo se o arquivo estiver aberto no Excel; nunca altera.
+    $wb = $excel.Workbooks.Open($ExcelPath, 0, $true)
+
+    $sheet = $null
+    foreach ($s in $wb.Sheets) { if ($s.Name -eq 'Banco') { $sheet = $s; break } }
+    if ($null -eq $sheet) { exit 3 }
+
+    $data = $sheet.UsedRange.Value2            # uma única chamada COM: array 2D
+    if ($null -eq $data) { exit 4 }
+    if ($data -isnot [array]) {                # UsedRange 1x1 pode voltar escalar
+        $t = New-Object 'object[,]' 1,1; $t[0,0] = $data; $data = $t
+    }
+
+    $rLo = $data.GetLowerBound(0); $rHi = $data.GetUpperBound(0)
+    $cLo = $data.GetLowerBound(1); $cHi = $data.GetUpperBound(1)
+    $sb = New-Object System.Text.StringBuilder
+    for ($c = $cLo; $c -le $cHi; $c++) {
+        $header = $data[$rLo, $c]
+        $bdNum = $c                            # fallback: índice da coluna
+        if ($header -ne $null -and "$header" -match '^\s*BD\s*([0-9]+)\s*$') { $bdNum = [int]$Matches[1] }
+        $insts = New-Object System.Collections.Generic.List[string]
+        for ($r = $rLo + 1; $r -le $rHi; $r++) {
+            $v = $data[$r, $c]
+            if ($v -eq $null) { continue }
+            $val = ("$v").Trim()
+            if ($val.Length -eq 0) { continue }
+            $val = $val -replace ',', ' '       # protege o separador do formato N-csv
+            [void]$insts.Add($val)
+        }
+        if ($insts.Count -gt 0) {
+            [void]$sb.Append("$bdNum-")
+            [void]$sb.Append([string]::Join(',', $insts))
+            [void]$sb.Append("`n")
+        }
+    }
+    # Escreve UTF-8 sem BOM direto no arquivo (o console é ibm850: evita mojibake).
+    [System.IO.File]::WriteAllText($OutFile, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+    exit 0
+}
+catch { exit 1 }
+finally {
+    if ($wb)    { try { $wb.Close($false) } catch {} }
+    if ($excel) { try { $excel.Quit() } catch {} }
+    foreach ($o in @($sheet,$wb,$excel)) { if ($o) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($o) } catch {} } }
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+}
+PSEOF
+
+    echo ""
+    echo "Lendo a planilha e construindo o cache (aba 'Banco')..."
+    powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/idb_dump_banco.ps1)" \
+        -ExcelPath "$EXCEL_PATH" -OutFile "$_cache_win" >/dev/null 2>&1
+
+    if [ ! -s "$_PLANILHA_CACHE" ]; then
+        printf "\e[1;33mNão foi possível construir o cache (Excel ausente, arquivo aberto ou aba vazia).\e[0m\n"
+        rm -f "$_PLANILHA_CACHE" 2>/dev/null
+        return 1
+    fi
+    sed -i 's/\r$//' "$_PLANILHA_CACHE" 2>/dev/null   # cinto de segurança CRLF->LF
+    ok "Cache da planilha atualizado ($(grep -c '^[0-9]' "$_PLANILHA_CACHE") BD)."
+    return 0
+}
+
+# Garante que o cache exista (constrói só se ausente). Nunca aborta o fluxo.
+_garantir_cache_planilha() {
+    [ -s "$_PLANILHA_CACHE" ] && return 0
+    [ -z "$EXCEL_PATH" ] && return 1
+    _construir_cache_planilha
+}
+
+# Procura a instância no cache. Define SUG_BD, SUG_INST, SUG_KIND (exact|guess|none).
+_buscar_bd_por_instancia() {
+    local _q="$1"
+    SUG_BD=""; SUG_INST=""; SUG_KIND="none"
+    [ -z "$_q" ] && return 1
+    [ ! -s "$_PLANILHA_CACHE" ] && return 1
+
+    local _res
+    _res=$(awk -v q="$_q" '
+        function lc(s){ return tolower(s) }
+        function cplen(a,b,   i,n){ n=0; while(i<length(a) && i<length(b) && substr(a,i+1,1)==substr(b,i+1,1)){i++;n++} return n }
+        BEGIN{ ql=lc(q); ex_bd=""; ex_inst=""; best_bd=""; best_inst=""; best_score=-1; best_cp=-1 }
+        /^[0-9]+-/ {
+            bd = $0 + 0
+            rest = $0; sub(/^[0-9]+-/, "", rest)
+            n = split(rest, arr, ",")
+            for (i=1; i<=n; i++) {
+                inst = arr[i]; il = lc(inst)
+                if (il == "") continue
+                if (il == ql) { if (ex_bd=="" || bd < ex_bd) { ex_bd=bd; ex_inst=inst } continue }
+                score = 0
+                if (index(il, ql) == 1) score = 4
+                else if (index(ql, il) == 1) score = 3
+                else if (index(il, ql) > 0) score = 2
+                else if (index(ql, il) > 0) score = 1
+                cp = cplen(il, ql)
+                if (score == 0 && cp >= 3) score = 0.5
+                if (score <= 0) continue
+                if (score > best_score \
+                    || (score == best_score && cp > best_cp) \
+                    || (score == best_score && cp == best_cp && best_bd != "" && bd < best_bd)) {
+                    best_score=score; best_cp=cp; best_bd=bd; best_inst=inst
+                }
+            }
+        }
+        END{
+            if (ex_bd != "") printf "exact\t%d\t%s\n", ex_bd, ex_inst
+            else if (best_bd != "") printf "guess\t%d\t%s\n", best_bd, best_inst
+            else print "none\t\t"
+        }
+    ' "$_PLANILHA_CACHE")
+
+    SUG_KIND="${_res%%$'\t'*}"
+    local _tail="${_res#*$'\t'}"
+    SUG_BD="${_tail%%$'\t'*}"
+    SUG_INST="${_tail#*$'\t'}"
+    [ "$SUG_KIND" = "none" ] && return 1
+    return 0
+}
+
+# Ação de menu: força a reconstrução do cache da planilha.
+_acao_atualizar_cache_planilha() {
+    echo ""
+    if [ -z "$EXCEL_PATH" ]; then
+        printf "\e[1;33mEXCEL_PATH não está configurado no .env — nada a atualizar.\e[0m\n"
+        finalizar
+        exit 0
+    fi
+    _construir_cache_planilha || printf "\e[1;31mFalha ao atualizar o cache da planilha.\e[0m\n"
+    finalizar
+    exit 0
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
 # Dispatch do menu principal
 # ══════════════════════════════════════════════════════════════════════════════
 # Opção 2 do menu principal: limpar cache (não depende do banco existir)
 if [ "$ACAO_PRINCIPAL" = "2" ]; then
     _acao_limpar_cache
+fi
+
+# Opção 3 do menu principal: atualizar cache da planilha (não depende do banco existir)
+if [ "$ACAO_PRINCIPAL" = "3" ]; then
+    _acao_atualizar_cache_planilha
 fi
 
 # Opção 1 do menu principal: Instanciar/Gerenciar banco
@@ -1011,42 +1208,41 @@ case "$SISTEMA_CHOICE" in
         LOCAL_FOLDER="$LOCAL_BACKUP_GFSIS"
         UPDATE_SQL="$HOMOLOG_FILE_GFSIS"
 
-        # ── Busca número da BD no Excel (ou solicita manualmente)
+        # ── Sugere o número da BD a partir do cache da planilha (ou solicita manualmente)
         echo ""
         if [ -n "$EXCEL_PATH" ]; then
-            echo "Buscando BD no Excel..."
-            BD_NUM=$(powershell.exe -NoProfile -NonInteractive -Command "
-\$excel = New-Object -ComObject Excel.Application
-\$excel.Visible = \$false
-\$excel.DisplayAlerts = \$false
-\$wb = \$excel.Workbooks.Open('${EXCEL_PATH}')
-\$sheet = \$wb.Sheets.Item('Banco')
-\$found = ''
-\$lastRow = \$sheet.UsedRange.Rows.Count + 1
-for (\$col = 1; \$col -le 9; \$col++) {
-    for (\$row = 2; \$row -le \$lastRow; \$row++) {
-        \$val = \$sheet.Cells.Item(\$row, \$col).Text
-        if (\$val -ieq '$DBNAME') { \$found = \$col.ToString(); break }
-    }
-    if (\$found) { break }
-}
-\$wb.Close(\$false)
-\$excel.Quit()
-[System.Runtime.Interopservices.Marshal]::ReleaseComObject(\$excel) | Out-Null
-Write-Output \$found
-" 2>/dev/null | tr -d '\r\n ')
-            if [ -n "$BD_NUM" ]; then
-                ok "BD encontrada: bd${BD_NUM}"
-            else
-                printf "\e[1;33mBanco '%s' não encontrado no Excel.\e[0m\n" "$DBNAME"
+            _garantir_cache_planilha
+            _buscar_bd_por_instancia "$DBNAME"
+            _BD_DEFAULT=""
+            case "$SUG_KIND" in
+                exact)
+                    printf "\e[1;32mEncontrado na planilha: '%s' → bd%s\e[0m\n" "$SUG_INST" "$SUG_BD"
+                    _BD_DEFAULT="$SUG_BD"
+                    ;;
+                guess)
+                    printf "\e[1;33mMais parecido na planilha: '%s' → bd%s (confirme ou ajuste)\e[0m\n" "$SUG_INST" "$SUG_BD"
+                    _BD_DEFAULT="$SUG_BD"
+                    ;;
+                *)
+                    printf "\e[1;33mNenhuma correspondência na planilha para '%s'.\e[0m\n" "$DBNAME"
+                    ;;
+            esac
+
+            if [ -n "$_BD_DEFAULT" ]; then
+                echo ""
+                echo "Número da BD (Enter aceita a sugestão):"
+                printf "\e[1;36m  ▶ "
+                read -e -i "$_BD_DEFAULT" BD_NUM
+                printf "\e[0m"
             fi
         fi
 
         if [ -z "$BD_NUM" ]; then
             read -p "Informe o número da BD manualmente (ex: 5): " BD_NUM
-            if [ -z "$BD_NUM" ]; then
-                die "Número da BD não informado."
-            fi
+        fi
+        BD_NUM="$(printf '%s' "$BD_NUM" | tr -d '[:space:]')"
+        if [ -z "$BD_NUM" ] || ! [[ "$BD_NUM" =~ ^[0-9]+$ ]]; then
+            die "Número da BD inválido. Informe apenas números."
         fi
 
         REMOTE_FOLDER="/backup/gfsis/backup/bd${BD_NUM}"
@@ -1311,4 +1507,25 @@ fi
 
 echo ""
 ok "Processo concluído com sucesso para o banco '${FULL_DBNAME}'."
+
+# ── Pós-restore: a base recém-subida reflete produção e costuma estar sem a
+# próxima-versão mais recente e sem os scripts de teste da semana. Oferecemos
+# aplicá-los agora, em dois passos independentes, reaproveitando o sistema já
+# escolhido no restore (SISTEMA_CHOICE: 1=gfsis, 2=gfsiscontrole).
+_definir_paths_sistema "$SISTEMA_CHOICE"
+
+echo ""
+menu "Rodar a próxima-versão agora em '${FULL_DBNAME}'?" "Sim" "Não"
+_PV_RESP=$(($? + 1))
+if [ "$_PV_RESP" = "1" ]; then
+    _run_proxima_versao
+fi
+
+echo ""
+menu "Rodar os scripts da semana (GFSIS-XXXX.sql) agora em '${FULL_DBNAME}'?" "Sim" "Não"
+_SEM_RESP=$(($? + 1))
+if [ "$_SEM_RESP" = "1" ]; then
+    _run_scripts_semana
+fi
+
 finalizar

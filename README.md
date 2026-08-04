@@ -20,7 +20,9 @@ Ferramenta de linha de comando para automatizar o provisionamento de bancos de d
 
 1. Clone ou copie a pasta `idb` para `C:\idb`
 2. Coloque o atalho `instanciarBD.bat` na Área de Trabalho
-3. Execute o `.bat` — na primeira vez, a entrevista de configuração será iniciada automaticamente
+3. Execute o idb — na primeira vez, a entrevista de configuração será iniciada automaticamente. Há duas formas de iniciar:
+   - **`idb.bat`** — abre o Git Bash já elevado como administrador.
+   - **`idb.sh` direto** (pelo Git Bash) — o próprio script solicita a elevação via UAC e reabre em um novo Git Bash já como administrador, dispensando o `.bat`.
 
 ---
 
@@ -97,7 +99,7 @@ Fluxo completo de provisionamento de uma instância do zero:
 6. **Baixa o arquivo** via pscp (SFTP) para a pasta local de backup
 7. **Descomprime** o `.gz` se necessário
 8. **Cria o banco** no Postgres e **restaura** o dump (`.dump` ou `.sql`)
-9. **Roda o script de atualização** (`homg.txt` ou `homgc.txt`)
+9. **Roda o script de atualização** (arquivo definido no `.env`: `HOMOLOG_FILE_GFSIS` ou `HOMOLOG_FILE_CONTROLE`)
 10. **Injeta o datasource** no `standalone.xml` do WildFly (se ainda não existir)
 11. **Adiciona a entrada** no arquivo `hosts` do Windows (`127.0.0.1  nome.localhost`)
 
@@ -109,10 +111,10 @@ Fluxo completo de provisionamento de uma instância do zero:
 
 Roda apenas o script de homologação sobre o banco existente, sem baixar ou restaurar nada:
 
-1. Seleciona o sistema (`gfsis` → `homg.txt` ou `gfsiscontrole` → `homgc.txt`)
-2. Executa o arquivo correspondente da pasta local de backup via `psql`
+1. Seleciona o sistema (`gfsis` ou `gfsiscontrole`)
+2. Executa, via `psql`, o arquivo no caminho completo definido no `.env` (`HOMOLOG_FILE_GFSIS` ou `HOMOLOG_FILE_CONTROLE`)
 
-Útil para reaplicar o ajuste de ambiente de homologação sem refazer toda a instanciação.
+O caminho completo do arquivo é perguntado uma única vez na entrevista inicial do `.env`; depois disso o sistema nunca mais pergunta. Útil para reaplicar o ajuste de ambiente de homologação sem refazer toda a instanciação.
 
 ---
 
@@ -125,7 +127,7 @@ Aplica migrations SQL incrementais em um banco já existente, usando os arquivos
 | Sistema | Pasta dos arquivos | Padrão de nome |
 |---|---|---|
 | gfsis | `{GFSIS_DIR}/db/atualizacao` | `proximaVersao###.sql` |
-| gfsiscontrole | `{CONTROLE_DIR}/src/db/atualizacao` | `atualizacao##.sql` |
+| gfsiscontrole | `{CONTROLE_DIR}/db/atualizacao` | `atualizacao##.sql` |
 
 **Fluxo:**
 
@@ -177,7 +179,7 @@ Executa os scripts de desenvolvimento da semana em um banco já existente:
 | Sistema | Pasta dos arquivos | Padrão de nome |
 |---|---|---|
 | gfsis | `{GFSIS_DIR}/db/script` | `GFSIS-####.sql` |
-| gfsiscontrole | `{CONTROLE_DIR}/src/db/script` | `GFSIS-####.sql` |
+| gfsiscontrole | `{CONTROLE_DIR}/db/script` | `GFSIS-####.sql` |
 
 **Fluxo:**
 
@@ -245,7 +247,8 @@ O script usa um menu interativo com setas e teclado:
 
 ```
 C:\idb\
-├── idb.sh                    ← script principal
+├── idb.sh                    ← script principal (auto-eleva como admin se rodado direto)
+├── idb.bat                   ← atalho que abre o Git Bash já como administrador
 ├── .env                      ← variáveis de ambiente (não commitado)
 ├── .env.example              ← template de configuração
 ├── .gitignore
@@ -282,19 +285,23 @@ C:\Users\...\Desktop\
 | `STANDALONE_CONTROLE_WIN` | `standalone.xml` do WildFly Controle | Windows (`/`) | |
 | `GFSIS_DIR` | Diretório raiz do projeto GFSIS | Git Bash | |
 | `CONTROLE_DIR` | Diretório raiz do projeto GFSISCONTROLE | Git Bash | |
-| `LOCAL_BACKUP_GFSIS` | Pasta local de backups gfsis | Git Bash | |
-| `LOCAL_BACKUP_CONTROLE` | Pasta local de backups controle | Git Bash | |
+| `HOMOLOG_FILE_GFSIS` | Caminho completo do arquivo de homologação gfsis | Git Bash | |
+| `HOMOLOG_FILE_CONTROLE` | Caminho completo do arquivo de homologação controle | Git Bash | |
 | `EXCEL_PATH` | Planilha de alocação de servidores *(opcional)* | Windows (`/`) | |
 
 **Caminhos Git Bash:** use `/c/` no lugar de `C:\` — ex: `/c/Program Files/PuTTY/plink.exe`
 
 **Caminhos Windows:** use barras normais (`/`) — ex: `C:/Servers/wildfly/standalone.xml`
 
-**Subcaminhos derivados de `GFSIS_DIR` e `CONTROLE_DIR`** (não precisam ser configurados):
+**Variáveis derivadas automaticamente** (não precisam ser configuradas):
 
 | Variável derivada | Caminho |
 |---|---|
 | `SQL_DIR_GFSIS` | `{GFSIS_DIR}/db/atualizacao` |
-| `SQL_DIR_CONTROLE` | `{CONTROLE_DIR}/src/db/atualizacao` |
+| `SQL_DIR_CONTROLE` | `{CONTROLE_DIR}/db/atualizacao` |
 | `SCRIPT_DIR_GFSIS` | `{GFSIS_DIR}/db/script` |
-| `SCRIPT_DIR_CONTROLE` | `{CONTROLE_DIR}/src/db/script` |
+| `SCRIPT_DIR_CONTROLE` | `{CONTROLE_DIR}/db/script` |
+| `LOCAL_BACKUP_GFSIS` | `{IDB_DIR}/data/backup/certificado` |
+| `LOCAL_BACKUP_CONTROLE` | `{IDB_DIR}/data/backup/controle` |
+
+As pastas de backup ficam dentro de **`data/`** (que é ignorado pelo git), garantindo que os backups baixados nunca sejam commitados por engano (ex.: `data/backup/certificado` e `data/backup/controle`). São **criadas automaticamente** caso não existam — não são mais perguntadas na entrevista.

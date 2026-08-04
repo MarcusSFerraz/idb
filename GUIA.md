@@ -2,7 +2,7 @@
 
 > **idb** (*Instance Database*) é uma ferramenta de linha de comando que monta, em poucos passos guiados, uma **cópia local completa de um banco de dados PostgreSQL** na sua máquina — pronta para você desenvolver.
 
-Este guia explica **o que a ferramenta é**, **o que ela faz por você** e **como configurá-la na primeira vez** para começar a operar.
+Este guia acompanha você **de ponta a ponta**: desde **baixar o projeto do GitHub**, passando pela **configuração inicial**, até **concluir a criação de uma instância** de banco funcionando localmente.
 
 > 📖 Procurando a referência técnica completa (cada opção de menu, cada fluxo em detalhe)? Veja o [`README.md`](./README.md).
 
@@ -37,21 +37,28 @@ Isso é demorado e fácil de errar. **O idb faz tudo isso para você**, de forma
 | **Configurar WildFly + hosts** | Injeta o *datasource* no `standalone.xml` e adiciona `nome.localhost` no `hosts` |
 | **Cache inteligente de SQL** | Processa e reaproveita os SQLs ajustados, acelerando execuções seguintes |
 
-**Resultado final ao instanciar um banco chamado `meucliente`:**
+---
 
-- Um banco `gestaofacil_meucliente` criado e restaurado no seu PostgreSQL local
-- Um *datasource* correspondente configurado no WildFly
-- Uma entrada `127.0.0.1  meucliente.localhost` no arquivo `hosts`
+## 🗺️ Visão geral — do zero até a instância pronta
+
+O caminho completo tem **4 etapas**. Este guia cobre todas, em ordem:
+
+| Etapa | O que você faz | Seção |
+|---|---|---|
+| **1** | Baixar o projeto do GitHub para a sua máquina | [Baixar do GitHub](#1️⃣-baixar-o-projeto-do-github) |
+| **2** | Executar o idb pela primeira vez (ele se eleva a admin sozinho) | [Primeira execução](#2️⃣-primeira-execução) |
+| **3** | Responder a entrevista de configuração (só na primeira vez) | [Configuração inicial](#3️⃣-configuração-inicial--a-entrevista) |
+| **4** | Instanciar um banco — o passo a passo até o final | [Instanciar um banco](#4️⃣-instanciar-um-banco--passo-a-passo) |
 
 ---
 
-## 📋 Requisitos
+## 📋 Pré-requisitos
 
-Antes de usar, garanta que estes itens estão instalados na sua máquina:
+Antes de começar, garanta que estes itens estão instalados na sua máquina:
 
 | Ferramenta | Para que é usada |
 |---|---|
-| **Git Bash** | Ambiente onde o script roda (vem com o Git for Windows) |
+| **Git for Windows** (Git Bash) | Baixar o projeto e rodar o script |
 | **PuTTY** (`plink` + `pscp`) | Acessar o servidor de backup por SSH e baixar os arquivos |
 | **PostgreSQL** | Comandos `psql`, `createdb`, `dropdb`, `pg_restore` disponíveis no `PATH` |
 | **WildFly** | Para a configuração automática do *datasource* |
@@ -59,7 +66,54 @@ Antes de usar, garanta que estes itens estão instalados na sua máquina:
 
 ---
 
-## 🛠️ Configuração inicial — a Entrevista
+## 1️⃣ Baixar o projeto do GitHub
+
+O repositório fica em **`https://github.com/MarcusSFerraz/idb`**. Baixe de uma das duas formas:
+
+### Opção A — `git clone` (recomendada)
+
+Abra o **Git Bash** e rode:
+
+```bash
+git clone https://github.com/MarcusSFerraz/idb.git /c/idb
+```
+
+Isso cria a pasta `C:\idb` com todo o projeto. Usar o `git clone` facilita **atualizar** depois — basta rodar `git pull` dentro de `C:\idb` para pegar as correções mais novas.
+
+### Opção B — baixar o ZIP
+
+1. Acesse a página do repositório no navegador.
+2. Clique em **`Code` → `Download ZIP`**.
+3. Extraia o conteúdo para **`C:\idb`** (de modo que o `idb.sh` fique em `C:\idb\idb.sh`).
+
+> 💡 **Onde colocar?** `C:\idb` é o local recomendado. O idb funciona a partir de qualquer pasta, e cria as pastas de backup **dentro de `data/`** (ignorado pelo git, para não commitar backups por engano). Ex.: instalado em `C:\idb`, os backups vão para `C:\idb\data\backup\certificado` e `C:\idb\data\backup\controle`.
+
+---
+
+## 2️⃣ Primeira execução
+
+O idb precisa rodar **como administrador** — ele edita o arquivo `hosts` do Windows e o `standalone.xml` do WildFly, que exigem privilégio elevado. Você **não precisa** se preocupar com isso: o próprio script pede a elevação.
+
+### Como executar
+
+Abra o **Git Bash dentro da pasta** `C:\idb` (no Explorer, clique com o botão direito na pasta → **"Git Bash Here"**) e rode:
+
+```bash
+./idb.sh
+```
+
+> Alternativa: se o Git Bash estiver associado a arquivos `.sh`, você pode dar **duplo-clique** em `idb.sh` no Explorer.
+
+### O que acontece na elevação
+
+- Se você **não** estiver como administrador, o idb exibe `Solicitando privilégios de administrador...`, dispara o **UAC do Windows** (aquela janela pedindo permissão) e **reabre sozinho** em uma nova janela do Git Bash já elevada. A janela antiga se fecha.
+- Se você já estiver elevado, ele segue direto, sem prompt.
+
+> 💡 **Dica:** crie um **atalho do `idb.sh`** na Área de Trabalho para abrir com um clique nas próximas vezes.
+
+---
+
+## 3️⃣ Configuração inicial — a Entrevista
 
 Na **primeira vez** que você executa o idb (ou sempre que faltar alguma configuração), ele inicia uma **entrevista**: uma sequência de perguntas para preencher as informações que ele precisa. As respostas ficam salvas no arquivo `C:\idb\.env` e **não são perguntadas de novo** — nas próximas execuções a entrevista é pulada.
 
@@ -117,8 +171,8 @@ IP do servidor de backup
 | `STANDALONE_CONTROLE_WIN` | `standalone.xml` do WildFly (Controle) | 🟢 Com exemplo |
 | `GFSIS_DIR` | Pasta raiz do projeto GFSIS | 🟢 Com exemplo |
 | `CONTROLE_DIR` | Pasta raiz do projeto GFSISCONTROLE | 🟢 Com exemplo |
-| `LOCAL_BACKUP_GFSIS` | Pasta local de backups (gfsis) | 🟢 Com exemplo |
-| `LOCAL_BACKUP_CONTROLE` | Pasta local de backups (controle) | 🟢 Com exemplo |
+| `HOMOLOG_FILE_GFSIS` | Caminho completo do arquivo de homologação (gfsis/certificado) | 🟢 Com exemplo (`/c/backup/certificado/homg.txt`) |
+| `HOMOLOG_FILE_CONTROLE` | Caminho completo do arquivo de homologação (controle) | 🟢 Com exemplo (`/c/backup/controle/homgc.txt`) |
 | `EXCEL_PATH` | Planilha de alocação de servidores | ⚪ Opcional |
 
 ### ⚠️ Atenção aos formatos de caminho
@@ -136,21 +190,155 @@ Os exemplos sugeridos na entrevista já vêm no formato correto de cada campo �
 
 ---
 
-## 🚀 Primeiros passos
+## 4️⃣ Instanciar um banco — passo a passo
 
-1. **Copie a pasta** `idb` para `C:\idb`.
-2. **Execute o `idb.bat`** (ele abre o Git Bash já com permissão de administrador).
-   - 💡 Dica: crie um atalho do `idb.bat` na Área de Trabalho para facilitar.
-3. Na **primeira execução**, a entrevista de configuração aparece automaticamente — responda às perguntas (veja a seção acima).
-4. Em seguida, o idb pergunta o **nome do banco** que você quer trabalhar (ex.: `meucliente`).
-5. Escolha no menu **o que deseja fazer**:
-   - Se o banco **ainda não existe**, ele segue direto para a instanciação completa (baixa o backup, restaura e configura tudo).
-   - Se o banco **já existe**, aparece um menu de gerenciamento (recriar, atualizar, rodar scripts, etc.).
-6. Acompanhe o progresso na tela — ✔ verde indica sucesso, mensagens em vermelho indicam erros.
+Com a configuração pronta, criar uma cópia local do banco é só seguir o fluxo guiado. Vamos usar como exemplo um banco chamado **`meucliente`**.
 
-> Pronto! Ao final, seu banco local estará criado, restaurado e configurado para você desenvolver.
+### Passo 1 — Nome do banco
 
-### Navegação no menu
+O idb pergunta o nome do banco. Digite o nome **sem** o prefixo `gestaofacil_` (ele adiciona sozinho):
+
+```text
+Nome do banco:
+  ▶ meucliente
+```
+
+> O idb lembra o último banco usado e o sugere automaticamente na próxima vez.
+
+### Passo 2 — O que deseja fazer
+
+```text
+O que deseja fazer?
+  1) Instanciar/Gerenciar banco
+  2) Limpar arquivos "proxima-versao" manipulados (cache)
+```
+
+Escolha **`1) Instanciar/Gerenciar banco`**. A partir daí, o idb verifica se `gestaofacil_meucliente` **já existe** no seu PostgreSQL:
+
+- **Não existe** → segue direto para a instanciação completa (é o nosso caso).
+- **Já existe** → abre o menu de gerenciamento (veja [Gerenciar um banco existente](#-gerenciar-um-banco-existente)). Para recriar do zero, escolha **"Excluir e recriar o banco"**.
+
+### Passo 3 — Data do backup
+
+```text
+Data do backup (dd/MM/yyyy) — Enter para ontem:
+```
+
+Informe a data no formato `dd/MM/yyyy`, ou pressione **Enter** para usar **ontem** (o backup mais recente costuma ser o do dia anterior).
+
+### Passo 4 — Sistema
+
+```text
+Sistema:
+  1) gfsis          (pasta: certificado)
+  2) gfsiscontrole  (pasta: controle)
+```
+
+Escolha o sistema. Isso define de qual pasta do servidor o backup vem e qual script de homologação será aplicado no final.
+
+- Para **`gfsis`**, o idb tenta descobrir o **número da BD** (ex.: `bd7`) automaticamente na planilha `Alocação Servidores.xlsx`. Se a planilha não estiver configurada (`EXCEL_PATH` vazio) ou o banco não for encontrado nela, ele pergunta o número manualmente.
+
+### Passo 5 — Verificação e download do backup
+
+O idb agora garante o backup **da data informada** — e **apenas ele**:
+
+1. **Verifica se o arquivo já existe localmente.** Se existir um backup dessa data na sua pasta, ele pergunta se quer **reaproveitar** ou **baixar de novo**.
+2. **Verifica no servidor.** Se o backup dessa data ainda não estiver lá, aciona o download do S3 para o servidor (`getbackup`).
+3. **Baixa para a sua máquina** via `pscp` (SFTP) — **um único arquivo**, o da data buscada.
+4. **Limpa backups antigos** do mesmo banco (de outras datas) na pasta local, para não haver confusão.
+5. **Descomprime** o `.gz`, se necessário.
+
+```text
+Verificando se backup já existe no servidor...
+Arquivo não encontrado no servidor. Iniciando download do backup...
+Comando: getbackup bd7 2026-06-30 gestaofacil_meucliente
+Backup baixado com sucesso: /backup/gfsis/backup/bd7/gestaofacil_meucliente-2026-06-30.sql.gz
+
+Baixando arquivo .../gestaofacil_meucliente-2026-06-30.sql.gz para C:/idb/data/backup/certificado...
+Descomprimindo: C:/idb/data/backup/certificado/gestaofacil_meucliente-2026-06-30.sql.gz
+```
+
+### Passo 6 — Criar e restaurar o banco
+
+```text
+Criando banco 'gestaofacil_meucliente'...
+✔ Restaurando SQL: .../gestaofacil_meucliente-2026-06-30.sql
+```
+
+O idb cria o banco `gestaofacil_meucliente` no PostgreSQL local e restaura o backup (via `pg_restore` para `.dump` ou `psql` para `.sql`). Se você escolheu **recriar**, ele antes encerra as conexões ativas e exclui o banco antigo.
+
+### Passo 7 — Script de homologação
+
+```text
+✔ Rodando atualização: /c/backup/certificado/homg.txt
+```
+
+Aplica automaticamente o script de ambiente de homologação (o caminho definido no `.env`), deixando o banco pronto para uso local.
+
+### Passo 8 — WildFly e hosts
+
+```text
+Verificando datasource no standalone.xml...
+ADICIONADO: Datasource criado para gestaofacil_meucliente no standalone.xml
+
+Verificando arquivo hosts...
+ADICIONADO: 127.0.0.1  meucliente.localhost no arquivo hosts
+```
+
+- Injeta o **datasource** correspondente no `standalone.xml` do WildFly (se ainda não existir).
+- Adiciona a entrada **`127.0.0.1  meucliente.localhost`** no arquivo `hosts` do Windows (se ainda não existir).
+
+### Passo 9 — Conclusão
+
+```text
+✔ Processo concluído com sucesso para o banco 'gestaofacil_meucliente'.
+
+Pressione Enter para novo processo ou ESC para fechar...
+```
+
+Ao final, você escolhe:
+- **Enter** → recomeça o idb para instanciar/gerenciar outro banco.
+- **ESC** → fecha.
+
+### ✅ O que você tem ao final
+
+Ao instanciar o banco `meucliente`, o resultado é:
+
+- Um banco **`gestaofacil_meucliente`** criado e restaurado no seu PostgreSQL local
+- Um **datasource** correspondente configurado no WildFly (`standalone.xml`)
+- Uma entrada **`127.0.0.1  meucliente.localhost`** no arquivo `hosts`
+
+Pronto para subir o WildFly e desenvolver. 🎉
+
+---
+
+## 🔧 Gerenciar um banco existente
+
+Se o banco **já existe** no PostgreSQL, ao escolher `1) Instanciar/Gerenciar banco` aparece este submenu:
+
+```text
+O banco 'gestaofacil_meucliente' já existe no Postgres. O que deseja fazer?
+  1) Excluir e recriar o banco
+  2) Rodar script de ambiente de homologação
+  3) Atualizar "proximaversao"
+  4) Rodar scripts das demandas semanais
+  5) Verificar/configurar standalone.xml e hosts
+  6) Cancelar
+```
+
+| Opção | Para que serve |
+|---|---|
+| **1) Excluir e recriar** | Refaz a instância do zero (baixa, restaura e configura tudo de novo) |
+| **2) Script de homologação** | Reaplica só o script de ambiente de homologação |
+| **3) Atualizar "proximaversao"** | Aplica as *migrations* SQL incrementais que faltam, em ordem |
+| **4) Scripts da semana** | Roda os scripts de desenvolvimento da semana (`GFSIS-####.sql`) |
+| **5) Configurar standalone.xml e hosts** | Só reconfigura WildFly + hosts, sem baixar/restaurar |
+
+> Cada uma dessas ações está documentada em detalhe no [`README.md`](./README.md).
+
+---
+
+## ⌨️ Navegação no menu
 
 | Tecla | Ação |
 |---|---|
@@ -158,17 +346,30 @@ Os exemplos sugeridos na entrevista já vêm no formato correto de cada campo �
 | `1`–`9` | Selecionar uma opção diretamente |
 | **Enter** | Confirmar |
 | **ESC** | Sair / fechar |
+| **R** *(ao fim, com erro)* | Refazer o processamento invalidando o cache dos que falharam |
+
+> Ctrl+C está desabilitado para evitar fechamento acidental durante um processo.
 
 ---
 
 ## ❓ Dúvidas rápidas
 
+**Como atualizo o idb depois de baixado?**
+Se você usou `git clone`, abra o Git Bash em `C:\idb` e rode `git pull`. Se baixou o ZIP, baixe novamente e substitua os arquivos (seu `.env` e a pasta `data/` não são afetados por não estarem no repositório).
+
 **A entrevista apareceu de novo, por quê?**
 Provavelmente alguma variável obrigatória ficou em branco ou foi removida do `.env`. O idb só pula a entrevista quando **todas** as variáveis obrigatórias estão preenchidas.
 
+**Apareceu o UAC pedindo permissão de administrador. É normal?**
+Sim. O idb precisa de privilégio elevado para editar o `hosts` e o `standalone.xml`. Ele reabre sozinho em uma janela já elevada.
+
 **Onde ficam meus dados de configuração e backups?**
 - Configurações: `C:\idb\.env` (só na sua máquina)
-- Backups baixados e arquivos de cache: pasta `data/` e as pastas locais de backup que você configurou
+- Backups baixados: `C:\backup\certificado` e `C:\backup\controle` (na raiz da unidade do idb)
+- Cache de SQLs processados: pasta `C:\idb\data\`
+
+**Ele baixou o backup errado / dois backups. Como assim?**
+Isso foi corrigido: o idb agora se limita a **um único arquivo, o da data informada**, tanto no download do servidor quanto para a sua máquina, e remove backups antigos do mesmo banco na pasta local antes de baixar.
 
 **Preciso preencher a planilha do Excel?**
 Não é obrigatório. Se você pular o campo `EXCEL_PATH`, o idb apenas perguntará o número da BD manualmente quando precisar.

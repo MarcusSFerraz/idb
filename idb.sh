@@ -2,6 +2,35 @@
 
 trap '' INT
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Auto-elevação para administrador (permite rodar o idb.sh direto, sem o idb.bat)
+# ══════════════════════════════════════════════════════════════════════════════
+# 'net session' só funciona como administrador. Se falhar, o idb se relança
+# elevado via UAC (PowerShell Start-Process -Verb RunAs) abrindo uma nova janela
+# do Git Bash (mintty + bash --login) que reexecuta este script, e encerra a
+# instância atual não-elevada. Quando aberto pelo idb.bat (que já eleva), o teste
+# passa e o fluxo segue normalmente — sem prompt duplo nem loop.
+#
+# Obs.: usa-se 'mintty + bash --login' (e NÃO 'git-bash.exe -c "..."'), pois o
+# git-bash.exe, quando chamado via Start-Process, ignora o comando e abre apenas
+# um shell interativo. O 'bash --login' recria o ambiente MSYS (MSYSTEM, PATH);
+# os utilitários Windows (net, powershell, psql) vêm do PATH de máquina herdado.
+if ! net session >/dev/null 2>&1; then
+    _self="$(readlink -f "$0")"
+    _mintty_win="$(cygpath -w /usr/bin/mintty.exe 2>/dev/null)"
+
+    if [ -z "$_self" ] || [ ! -f /usr/bin/mintty.exe ]; then
+        echo "ERRO: não foi possível localizar o mintty.exe para elevar privilégios." >&2
+        echo "Abra o idb como administrador (ou use o idb.bat)." >&2
+        exit 1
+    fi
+
+    echo "Solicitando privilégios de administrador..."
+    powershell.exe -NoProfile -NonInteractive -Command \
+        "Start-Process -FilePath '$_mintty_win' -ArgumentList '/usr/bin/bash','--login','$_self' -Verb RunAs"
+    exit 0
+fi
+
 # ── Definição das variáveis obrigatórias para a entrevista de configuração
 # Formato: "VARNAME|Descrição|Exemplo|flag"  — 4º campo (flag):
 #   vazio = exibe o exemplo; Enter usa o exemplo
@@ -20,8 +49,8 @@ _REQUIRED_VARS=(
     "STANDALONE_CONTROLE_WIN|standalone.xml do WildFly Controle — use barras normais (/)|C:/Servers/wildfly-22.0.1.GFSISLC_ECLIPSE/standalone/configuration/standalone.xml|"
     "GFSIS_DIR|Diretório raiz do projeto GFSIS — formato Git Bash|/c/gfsis-eclipse|"
     "CONTROLE_DIR|Diretório raiz do projeto GFSISCONTROLE — formato Git Bash|/c/projetos/gfsislc-eclipse|"
-    "LOCAL_BACKUP_GFSIS|Pasta local de backups do GFSIS — formato Git Bash|/c/backup/certificado|"
-    "LOCAL_BACKUP_CONTROLE|Pasta local de backups do Controle — formato Git Bash|/c/backup/controle|"
+    "HOMOLOG_FILE_GFSIS|Caminho completo do arquivo de homologação do GFSIS (certificado) — formato Git Bash|/c/backup/certificado/homg.txt|"
+    "HOMOLOG_FILE_CONTROLE|Caminho completo do arquivo de homologação do Controle — formato Git Bash|/c/backup/controle/homgc.txt|"
     "EXCEL_PATH|Planilha de alocação de servidores — use barras normais (/) — Enter para pular|C:/idb/Alocação Servidores.xlsx|o"
 )
 
@@ -71,6 +100,9 @@ _entrevista() {
         local _val=""
         while [ -z "$_val" ]; do
             IFS= read -rp "  → " _val
+            # trim: remove espaços, tabs e CR do início e do fim do que foi digitado
+            _val="${_val#"${_val%%[![:space:]]*}"}"
+            _val="${_val%"${_val##*[![:space:]]}"}"
             if [ -z "$_val" ]; then
                 if [ "$_flag" = "o" ]; then
                     break
@@ -138,9 +170,21 @@ PSCP="$PSCP_PATH"
 # ignorar o alias e executar o binário real. NÃO troque "command psql" por "psql".
 
 SQL_DIR_GFSIS="${GFSIS_DIR}/db/atualizacao"
-SQL_DIR_CONTROLE="${CONTROLE_DIR}/src/db/atualizacao"
+SQL_DIR_CONTROLE="${CONTROLE_DIR}/db/atualizacao"
 SCRIPT_DIR_GFSIS="${GFSIS_DIR}/db/script"
-SCRIPT_DIR_CONTROLE="${CONTROLE_DIR}/src/db/script"
+SCRIPT_DIR_CONTROLE="${CONTROLE_DIR}/db/script"
+
+# ── Pastas de backup: sempre dentro de data/ (que é ignorado pelo git), para
+#    que os backups baixados nunca sejam commitados por engano.
+#    (data/backup/certificado e data/backup/controle). Não são mais
+#    perguntadas na entrevista; se não existirem, são criadas aqui.
+LOCAL_BACKUP_GFSIS="${IDB_DIR}/data/backup/certificado"
+LOCAL_BACKUP_CONTROLE="${IDB_DIR}/data/backup/controle"
+for _bdir in "$LOCAL_BACKUP_GFSIS" "$LOCAL_BACKUP_CONTROLE"; do
+    if [ ! -d "$_bdir" ]; then
+        mkdir -p "$_bdir" && echo "Pasta de backup criada: $_bdir"
+    fi
+done
 
 menu() {
     local title="$1"; shift
@@ -169,6 +213,10 @@ menu() {
 
     _menu_draw hover
     tput civis 2>/dev/null
+    # Desativa a quebra automática de linha: opções longas (ex.: com caminhos)
+    # passariam de 80 colunas e ocupariam 2 linhas físicas, quebrando a conta do
+    # 'tput cuu $num' no redesenho e deixando linhas fantasma. Reativado ao sair.
+    tput rmam 2>/dev/null
 
     while true; do
         IFS= read -rsn1 key
@@ -183,7 +231,7 @@ menu() {
             $'\x1b[B')
                 [ $selected -lt $((num-1)) ] && ((selected++)) ;;
             $'\x1b')
-                tput cnorm 2>/dev/null; echo ""; exit 0 ;;
+                tput smam 2>/dev/null; tput cnorm 2>/dev/null; echo ""; exit 0 ;;
             [1-9])
                 local idx=$(( key - 1 ))
                 if [ $idx -lt $num ]; then
@@ -202,6 +250,7 @@ menu() {
     tput cuu $num 2>/dev/null
     _menu_draw selected
     tput cnorm 2>/dev/null
+    tput smam 2>/dev/null
     echo ""
     return $selected
 }
@@ -868,14 +917,15 @@ _acao_atualizar_proxima_versao() {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Função: rodar script de ambiente de homologação (homg.txt / homgc.txt)
+# Função: rodar script de ambiente de homologação
+# (caminho completo definido no .env — HOMOLOG_FILE_GFSIS / HOMOLOG_FILE_CONTROLE)
 # ══════════════════════════════════════════════════════════════════════════════
 _acao_rodar_homologacao() {
-    menu "Sistema:" "gfsis  (homg.sql)" "gfsiscontrole  (homgc.txt)"
+    menu "Sistema:" "gfsis  (certificado)" "gfsiscontrole  (controle)"
     SIS_HOM=$(($? + 1))
     case "$SIS_HOM" in
-        1) HOM_FILE="${LOCAL_BACKUP_GFSIS}/homg.txt" ;;
-        2) HOM_FILE="${LOCAL_BACKUP_CONTROLE}/homgc.txt" ;;
+        1) HOM_FILE="$HOMOLOG_FILE_GFSIS" ;;
+        2) HOM_FILE="$HOMOLOG_FILE_CONTROLE" ;;
         *) echo "Opção inválida."; finalizar; exit 0 ;;
     esac
     if [ -f "$HOM_FILE" ]; then
@@ -952,14 +1002,14 @@ fi
 # 2. Sistema
 # ══════════════════════════════════════════════════════════════════════════════
 menu "Sistema:" \
-    "gfsis          (pasta: certificado | update: homg.txt)" \
-    "gfsiscontrole  (pasta: controle    | update: homgc.txt)"
+    "gfsis          (pasta: certificado)" \
+    "gfsiscontrole  (pasta: controle)"
 SISTEMA_CHOICE=$(($? + 1))
 
 case "$SISTEMA_CHOICE" in
     1)
         LOCAL_FOLDER="$LOCAL_BACKUP_GFSIS"
-        UPDATE_SQL="homg.txt"
+        UPDATE_SQL="$HOMOLOG_FILE_GFSIS"
 
         # ── Busca número da BD no Excel (ou solicita manualmente)
         echo ""
@@ -1004,8 +1054,10 @@ Write-Output \$found
         ;;
     2)
         LOCAL_FOLDER="$LOCAL_BACKUP_CONTROLE"
-        UPDATE_SQL="homgc.txt"
-        REMOTE_FOLDER="/backup/gfsis/backup/controle"
+        UPDATE_SQL="$HOMOLOG_FILE_CONTROLE"
+        # getbackupcontrole gera o backup em formato custom (.dump) direto na home
+        # do servidor, como "${FULL_DBNAME}.dump" — sem data no nome do arquivo.
+        REMOTE_FOLDER="~"
         SSH_CMD="getbackupcontrole ${FULL_DBNAME} ${BACKUP_DATE}"
         ;;
     *)
@@ -1015,12 +1067,24 @@ esac
 
 mkdir -p "$LOCAL_FOLDER"
 
+# Prefixo do arquivo de backup usado para localizar, baixar e restaurar.
+#   - gfsis: os backups são datados (1 arquivo por data) → o prefixo inclui a
+#     data, garantindo 1 único registro e evitando apanhar backups de outras
+#     datas pelos curingas.
+#   - controle: o getbackupcontrole sempre gera "${FULL_DBNAME}.dump" (sem data)
+#     na home do servidor → o prefixo é apenas o nome do banco.
+if [ "$SISTEMA_CHOICE" = "2" ]; then
+    BACKUP_PREFIX="${FULL_DBNAME}"
+else
+    BACKUP_PREFIX="${FULL_DBNAME}-${BACKUP_DATE}"
+fi
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. Verificar se arquivo já existe localmente
 # ══════════════════════════════════════════════════════════════════════════════
-LOCAL_DUMP=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.dump" 2>/dev/null | head -1)
-LOCAL_SQL=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.sql"  2>/dev/null | head -1)
-LOCAL_GZ=$(find   "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.gz"   2>/dev/null | head -1)
+LOCAL_DUMP=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.dump" 2>/dev/null | head -1)
+LOCAL_SQL=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.sql"  2>/dev/null | head -1)
+LOCAL_GZ=$(find   "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.gz"   2>/dev/null | head -1)
 
 if [ -n "$LOCAL_DUMP" ] || [ -n "$LOCAL_SQL" ] || [ -n "$LOCAL_GZ" ]; then
     FOUND_FILE="${LOCAL_DUMP:-${LOCAL_SQL:-$LOCAL_GZ}}"
@@ -1046,8 +1110,22 @@ if [[ "$SKIP_DOWNLOAD" =~ ^[Ss]$ ]]; then
 else
     echo ""
     echo "Verificando se backup já existe no servidor..."
-    REMOTE_FILE=$(echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch "${SSH_USER}@${SSH_HOST}" \
-        "bash -l -c 'ls ${REMOTE_FOLDER}/${FULL_DBNAME}-${BACKUP_DATE}* 2>/dev/null | head -1'" 2>/dev/null | tr -d '\r\n')
+    # Função: retorna o caminho de 1 único arquivo da data buscada no servidor
+    # (head -1 garante 1 registro mesmo que haja mais de um arquivo com a data).
+    _remote_backup_path() {
+        echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch "${SSH_USER}@${SSH_HOST}" \
+            "bash -l -c 'ls -1 ${REMOTE_FOLDER}/${BACKUP_PREFIX}* 2>/dev/null | head -1'" 2>/dev/null | tr -d '\r\n'
+    }
+
+    REMOTE_FILE=$(_remote_backup_path)
+
+    # No controle o dump é "${FULL_DBNAME}.dump" (sem data): um arquivo de outra
+    # data pode ter sobrado na home do servidor de uma execução anterior. Como o
+    # nome não distingue a data, forçamos a regeração via getbackupcontrole para
+    # garantir o backup da data solicitada.
+    if [ "$SISTEMA_CHOICE" = "2" ]; then
+        REMOTE_FILE=""
+    fi
 
     if [ -n "$REMOTE_FILE" ]; then
         ok "Arquivo já existe no servidor: $REMOTE_FILE"
@@ -1059,22 +1137,44 @@ else
         if [ $? -ne 0 ]; then
             die "Falha ao executar o comando remoto no servidor ${SSH_HOST}."
         fi
+
+        # Reconsulta o servidor para obter o caminho exato do arquivo recém-baixado
+        # (1 único registro, restrito à data). Se nada surgir com a data buscada,
+        # aborta — evita transferir um backup de data diferente.
+        REMOTE_FILE=$(_remote_backup_path)
+        if [ -z "$REMOTE_FILE" ]; then
+            die "Backup da data ${BACKUP_DATE} não encontrado no servidor após o download em ${REMOTE_FOLDER}."
+        fi
     fi
 
-    # ── pscp: baixar arquivo do .50 para a máquina local
+    # ── Limpeza: remove backups antigos deste banco (outras datas) na pasta local,
+    #    mantendo apenas o da data buscada. O padrão "${FULL_DBNAME}-*" com o traço
+    #    evita apagar backups de outros bancos que compartilhem o prefixo.
+    _OLD_BACKUPS=$(find "$LOCAL_FOLDER" -maxdepth 1 -type f -name "${FULL_DBNAME}-*" ! -name "${BACKUP_PREFIX}*" 2>/dev/null)
+    if [ -n "$_OLD_BACKUPS" ]; then
+        echo ""
+        echo "Removendo backups antigos de '${FULL_DBNAME}' (outras datas) em ${LOCAL_FOLDER}:"
+        printf '%s\n' "$_OLD_BACKUPS" | while IFS= read -r _ob; do
+            [ -z "$_ob" ] && continue
+            printf "  • %s\n" "$(basename "$_ob")"
+            rm -f "$_ob"
+        done
+    fi
+
+    # ── pscp: baixar SOMENTE o arquivo exato (1 registro) do servidor para a máquina local
     echo ""
-    echo "Baixando arquivo de ${REMOTE_FOLDER} para ${LOCAL_FOLDER}..."
+    echo "Baixando arquivo ${REMOTE_FILE} para ${LOCAL_FOLDER}..."
 
     "$PSCP" -pw "$SSH_PASS" -sftp \
-        "${SSH_USER}@${SSH_HOST}:${REMOTE_FOLDER}/${FULL_DBNAME}*" \
+        "${SSH_USER}@${SSH_HOST}:${REMOTE_FILE}" \
         "${LOCAL_FOLDER}/"
 
     if [ $? -ne 0 ]; then
-        die "Falha ao baixar o arquivo via pscp de ${REMOTE_FOLDER}."
+        die "Falha ao baixar o arquivo via pscp: ${REMOTE_FILE}."
     fi
 
     # ── descomprimir .gz se necessário
-    GZ_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.gz" 2>/dev/null | head -1)
+    GZ_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.gz" 2>/dev/null | head -1)
     if [ -n "$GZ_FILE" ]; then
         echo "Descomprimindo: $GZ_FILE"
         gunzip -f "$GZ_FILE"
@@ -1100,8 +1200,8 @@ createdb -U "$PG_USER" "$FULL_DBNAME"
 # ══════════════════════════════════════════════════════════════════════════════
 # 6. Postgres: restaurar backup
 # ══════════════════════════════════════════════════════════════════════════════
-DUMP_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.dump" 2>/dev/null | head -1)
-SQL_FILE=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.sql"  2>/dev/null | head -1)
+DUMP_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.dump" 2>/dev/null | head -1)
+SQL_FILE=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.sql"  2>/dev/null | head -1)
 
 echo ""
 if [ -n "$DUMP_FILE" ]; then
@@ -1117,9 +1217,9 @@ else
 fi
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 7. Postgres: rodar atualização
+# 7. Postgres: rodar atualização (UPDATE_SQL é o caminho completo definido no .env)
 # ══════════════════════════════════════════════════════════════════════════════
-UPDATE_FILE="${LOCAL_FOLDER}/${UPDATE_SQL}"
+UPDATE_FILE="${UPDATE_SQL}"
 echo ""
 if [ -f "$UPDATE_FILE" ]; then
     ok "Rodando atualização: $UPDATE_FILE"

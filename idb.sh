@@ -1251,9 +1251,10 @@ case "$SISTEMA_CHOICE" in
     2)
         LOCAL_FOLDER="$LOCAL_BACKUP_CONTROLE"
         UPDATE_SQL="$HOMOLOG_FILE_CONTROLE"
-        # getbackupcontrole gera o backup em formato custom (.dump) direto na home
-        # do servidor, como "${FULL_DBNAME}.dump" — sem data no nome do arquivo.
-        REMOTE_FOLDER="~"
+        # getbackupcontrole gera o backup em formato custom (.dump) na pasta
+        # /backup/gfsis/backup/controle do servidor, como "${FULL_DBNAME}.dump"
+        # — sem data no nome do arquivo (o controle não tem gestão de data).
+        REMOTE_FOLDER="/backup/gfsis/backup/controle"
         SSH_CMD="getbackupcontrole ${FULL_DBNAME} ${BACKUP_DATE}"
         ;;
     *)

@@ -124,51 +124,55 @@ O caminho completo do arquivo é perguntado uma única vez na entrevista inicial
 
 > Submenu de gerenciamento → opção **3** (disponível apenas quando o banco já existe).
 
-Aplica migrations SQL incrementais em um banco já existente, usando os arquivos de versão dos projetos:
+Aplica migrations SQL incrementais **por data** em um banco já existente. Os arquivos de versão dos projetos trazem vários **blocos datados** (um por semana, delimitados por `----…---- DD/MM/AAAA`); o idb extrai cada bloco, trata o SQL e aplica os blocos em ordem cronológica.
 
-| Sistema | Pasta dos arquivos | Padrão de nome |
+| Sistema | Pasta dos arquivos (fonte) | Padrão de nome |
 |---|---|---|
 | gfsis | `{GFSIS_DIR}/db/atualizacao` | `proximaVersao###.sql` |
 | gfsiscontrole | `{CONTROLE_DIR}/db/atualizacao` | `atualizacao##.sql` |
 
 **Fluxo:**
 
-1. Verifica a versão atual do banco no arquivo de registro (`data/historico-proxima-versao/versao-db-gfsis.txt` ou `versao-db-controle.txt`)
-   - Se o banco não estiver registrado, pergunta a partir de qual versão iniciar
-2. Pergunta se deseja também rodar os **scripts da semana** ao final
-3. Lista todos os arquivos com versão **acima** da atual, em ordem numérica crescente
-4. Arquivos com sufixo especial no nome (ex: `proximaVersao365_WildFly.sql`) pedem confirmação antes de rodar
-5. Antes de executar cada arquivo, verifica o cache em `data/proximaversao/`:
-   - Se não existir versão processada: processa o original e salva no cache
-   - Se já existir: usa direto o cache
-6. Executa cada arquivo e exibe:
-   - `Executando a versão 394...`
+1. Pergunta o sistema (gfsis / gfsiscontrole) e se deseja também rodar os **scripts da semana** ao final
+2. **Data base:** o idb mostra em amarelo a **última data aplicada** no registro (`data/migrations/{gfsis|controle}/database-version.txt`) e pré-preenche o input:
+   - **Enter** aceita a data indicada; ou digite outra data base (formato `DD/MM/AAAA`)
+   - Se o banco não estiver registrado, pede a data base (aplica tudo o que vier depois dela)
+3. Coleta todos os blocos com data **estritamente maior** que a data base, unindo:
+   - os blocos já tratados no cache (`data/migrations/{gfsis|controle}/AAAAMMDD.sql`)
+   - os blocos ainda não tratados, varrendo os arquivos-fonte em **ordem decrescente** de número (com parada antecipada quando o arquivo já não tem datas futuras)
+4. Aplica os blocos em **ordem cronológica crescente**. Para cada bloco:
+   - Se não houver versão tratada em cache: extrai o bloco do arquivo-fonte, trata o SQL e salva `data/migrations/{gfsis|controle}/AAAAMMDD.sql`
+   - Se já houver: usa direto o cache
+5. Exibe, por bloco:
+   - `Executando o bloco 14/08/2026...`
    - ✔ verde em caso de sucesso
    - Erro em vermelho com a mensagem do psql em caso de falha — **continua para o próximo**
-   - `Fim da execução da versão 394`
-7. Ao final, exibe o **primeiro erro detectado** (arquivo + mensagem) e atualiza o registro com a **última versão que rodou com sucesso**
-8. Se houver falhas: aparece o botão **R (azul)** para **refazer o processamento** — ao pressionar R, o cache dos arquivos que falharam é invalidado, permitindo que versões corrigidas sejam reprocessadas
-9. Se não houver falhas e os scripts da semana foram solicitados: executa-os em sequência antes de finalizar
+   - `Fim da execução do bloco 14/08/2026`
+6. Ao final, exibe o **primeiro erro detectado** (bloco + mensagem) e atualiza o registro com a **última data aplicada com sucesso de forma contígua** (não avança para além de um bloco que falhou)
+7. Se houver falhas: aparece o botão **R (azul)** para **refazer o processamento** — ao pressionar R, o cache dos blocos que falharam é invalidado, permitindo que correções sejam reprocessadas
+8. Se não houver falhas e os scripts da semana foram solicitados: executa-os em sequência antes de finalizar
 
-**Registro de versões:**
+**Registro de versões (por data):**
 
 ```
-# data/historico-proxima-versao/versao-db-gfsis.txt
-dualcert=82
-certificaminas=150
-arvt=45
+# data/migrations/gfsis/database-version.txt
+dualcert=20260807
+certificaminas=20260814
+arvt=20260802
 ```
+
+> O valor é a última data aplicada no formato `AAAAMMDD`. O usuário digita a data como `DD/MM/AAAA`.
 
 **Pré-processamento de SQL (cache):**
 
-Cada arquivo é transformado antes de executar:
+Cada bloco é transformado antes de executar:
 - `ADD COLUMN`: recebe `IF NOT EXISTS` automaticamente quando ausente
 - `ADD CONSTRAINT`: envolvido em `DO $$ BEGIN ... EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL; END $$;` — evita erro quando a constraint já existe
   - Se o `ALTER TABLE` mistura `ADD COLUMN` e `ADD CONSTRAINT`, o bloco é dividido em dois: um `ALTER TABLE` com apenas as colunas, e um `DO $$` com apenas a constraint
 - `CREATE INDEX`: recebe `IF NOT EXISTS` quando ausente
 - Instruções `UPDATE` de nível superior são removidas — evita sobrescrever dados locais
 
-O arquivo processado fica em `data/proximaversao/{gfsis|controle}/` e é reutilizado nas execuções seguintes. Ao pressionar **R** após uma falha, apenas o cache dos arquivos que falharam é apagado.
+Cada bloco tratado fica em `data/migrations/{gfsis|controle}/AAAAMMDD.sql` e é reutilizado nas execuções seguintes. Ao pressionar **R** após uma falha, apenas o cache dos blocos que falharam é apagado.
 
 ---
 
@@ -200,15 +204,15 @@ Executa os scripts de desenvolvimento da semana em um banco já existente:
 
 > Menu principal → opção **2** (sempre disponível, não depende do banco existir).
 
-Remove todos os arquivos SQL processados armazenados em `data/proximaversao/`, forçando que sejam reprocessados na próxima execução.
+Remove os blocos SQL tratados em `data/migrations/` e o cache dos scripts da semana em `data/proximaversao/scripts/`, forçando que sejam reprocessados na próxima execução. O registro de versão (`database-version.txt`) é **preservado**.
 
-**Quando usar:** após atualizar a lógica de pré-processamento do idb, ou se um arquivo processado estiver corrompido.
+**Quando usar:** após atualizar a lógica de pré-processamento do idb, ou se um bloco tratado estiver corrompido.
 
 **Fluxo:**
 
 1. Lista todos os arquivos em cache com o caminho relativo
 2. Pede confirmação antes de deletar
-3. Remove todos os `.sql` de `data/proximaversao/` recursivamente (gfsis, controle e scripts)
+3. Remove todos os `.sql` de `data/migrations/` (blocos por data) e de `data/proximaversao/scripts/` — sem tocar nos `database-version.txt`
 4. Exibe quantos arquivos foram removidos
 
 > Para invalidar apenas os arquivos que falharam sem limpar o cache inteiro, use o botão **R** ao final da ação **Atualizar "proximaversao"**.
@@ -264,13 +268,15 @@ C:\idb\
 ├── .gitignore
 ├── Alocação Servidores.xlsx  ← planilha de alocação de BDs por cliente
 └── data/
-    ├── historico-proxima-versao/
-    │   ├── versao-db-gfsis.txt     ← versões aplicadas por banco (gfsis)
-    │   └── versao-db-controle.txt  ← versões aplicadas por banco (controle)
+    ├── migrations/
+    │   ├── gfsis/
+    │   │   ├── AAAAMMDD.sql          ← blocos por data tratados (cache) (gfsis)
+    │   │   └── database-version.txt  ← última data aplicada por banco (gfsis)
+    │   └── controle/
+    │       ├── AAAAMMDD.sql          ← blocos por data tratados (cache) (controle)
+    │       └── database-version.txt  ← última data aplicada por banco (controle)
     ├── planilha-banco-cache.txt ← cache instância→BD gerado da aba "Banco"
     └── proximaversao/
-        ├── gfsis/      ← cache dos SQLs de proximaVersão processados
-        ├── controle/   ← cache dos SQLs de atualizacao processados
         └── scripts/
             ├── gfsis/      ← cache dos scripts GFSIS-*.sql processados
             └── controle/

@@ -409,11 +409,67 @@ _processar_sql() {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Helpers de data para a atualização "proximaversao" por bloco datado.
+# Os arquivos-fonte trazem vários blocos separados por delimitadores no formato:
+#   ----...(traços)... DD/MM/AAAA
+# seguidos do SQL daquele dia. Estes helpers convertem datas e extraem/listam
+# blocos por data. Internamente usamos AAAAMMDD (ordenável); o usuário digita
+# DD/MM/AAAA.
+# ══════════════════════════════════════════════════════════════════════════════
+# Converte "DD/MM/AAAA" -> "AAAAMMDD". Retorna 1 se o formato for inválido.
+_data_para_num() {
+    local d="$1"
+    if [[ ! "$d" =~ ^([0-9]{2})/([0-9]{2})/([0-9]{4})$ ]]; then
+        return 1
+    fi
+    printf '%s%s%s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"
+}
+
+# Converte "AAAAMMDD" -> "DD/MM/AAAA".
+_num_para_data() {
+    local n="$1"
+    printf '%s/%s/%s\n' "${n:6:2}" "${n:4:2}" "${n:0:4}"
+}
+
+# Lista as datas (uma por linha, como AAAAMMDD) dos delimitadores de um arquivo-fonte.
+# Delimitador tolerante: linha só de traços (>=10) seguida de DD/MM/AAAA.
+_listar_datas_fonte() {
+    awk '
+        match($0, /^-{10,}[[:space:]]+([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4})[[:space:]]*$/, m) {
+            printf "%04d%02d%02d\n", m[3], m[2], m[1]
+        }
+    ' "$1"
+}
+
+# Extrai o bloco de uma data (DD/MM/AAAA) de um arquivo-fonte: as linhas ENTRE o
+# delimitador daquela data e o próximo delimitador (ou EOF). Grava em <saida>.
+_extrair_bloco_data() {
+    local _src="$1" _data="$2" _out="$3"
+    awk -v alvo="$_data" '
+        BEGIN {
+            split(alvo, a, "/")
+            alvo_norm = sprintf("%02d/%02d/%04d", a[1], a[2], a[3])
+        }
+        match($0, /^-{10,}[[:space:]]+([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4})[[:space:]]*$/, m) {
+            atual = sprintf("%02d/%02d/%04d", m[1], m[2], m[3])
+            capt = (atual == alvo_norm) ? 1 : 0
+            next
+        }
+        capt { print }
+    ' "$_src" > "$_out"
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
 # 1. Nome do banco
 # ══════════════════════════════════════════════════════════════════════════════
 _LAST_DB_FILE="${IDB_DIR}/data/last-db.txt"
 _LAST_DB=""
 [ -f "$_LAST_DB_FILE" ] && _LAST_DB=$(tr -d '[:space:]' < "$_LAST_DB_FILE")
+
+echo ""
+printf "\e[1;36m══════════════════════════════════════════════\e[0m\n"
+printf "\e[1;36m  IDB — Instance Database\e[0m\n"
+printf "\e[1;36m══════════════════════════════════════════════\e[0m\n"
 
 echo ""
 echo "Nome do banco:"
@@ -545,24 +601,27 @@ _acao_rodar_scripts_semana() {
 # Função: limpar arquivos "proxima-versao" manipulados (cache)
 # ══════════════════════════════════════════════════════════════════════════════
 _acao_limpar_cache() {
-    _CACHE_BASE="${IDB_DIR}/data/proximaversao"
-    _CACHE_COUNT=$(find "$_CACHE_BASE" -type f -name "*.sql" 2>/dev/null | wc -l)
+    # Cache de blocos tratados por data (data/migrations/*/AAAAMMDD.sql) + cache
+    # dos scripts da semana (data/proximaversao/scripts/*). O filtro "*.sql"
+    # preserva os database-version.txt (registro de versão) automaticamente.
+    _CACHE_DIRS=("${IDB_DIR}/data/migrations" "${IDB_DIR}/data/proximaversao/scripts")
+    _CACHE_COUNT=$(find "${_CACHE_DIRS[@]}" -type f -name "*.sql" 2>/dev/null | wc -l)
 
     echo ""
     if [ "$_CACHE_COUNT" -eq 0 ]; then
-        echo "Nenhuma versão ajustada encontrada em cache."
+        echo "Nenhum bloco tratado encontrado em cache."
         echo ""
         finalizar
         exit 0
     fi
 
     printf "\e[1;33m%d arquivo(s) em cache:\e[0m\n" "$_CACHE_COUNT"
-    find "$_CACHE_BASE" -type f -name "*.sql" 2>/dev/null | sort | while IFS= read -r _cf; do
-        printf "  • %s\n" "${_cf#${_CACHE_BASE}/}"
+    find "${_CACHE_DIRS[@]}" -type f -name "*.sql" 2>/dev/null | sort | while IFS= read -r _cf; do
+        printf "  • %s\n" "${_cf#${IDB_DIR}/data/}"
     done
 
     echo ""
-    menu "Limpar todo o cache de versões ajustadas?" "Sim, limpar tudo" "Cancelar"
+    menu "Limpar todo o cache de blocos tratados?" "Sim, limpar tudo" "Cancelar"
     _CACHE_CONFIRM=$(($? + 1))
     if [ "$_CACHE_CONFIRM" != "1" ]; then
         echo "Operação cancelada."
@@ -570,7 +629,7 @@ _acao_limpar_cache() {
         exit 0
     fi
 
-    find "$_CACHE_BASE" -type f -name "*.sql" -delete 2>/dev/null
+    find "${_CACHE_DIRS[@]}" -type f -name "*.sql" -delete 2>/dev/null
     echo ""
     ok "${_CACHE_COUNT} arquivo(s) removido(s) do cache."
     finalizar
@@ -656,17 +715,17 @@ _definir_paths_sistema() {
     case "$1" in
         1)
             SQL_DIR="$SQL_DIR_GFSIS"
-            VER_FILE="${IDB_DIR}/data/historico-proxima-versao/versao-db-gfsis.txt"
             SQL_PREFIX="proximaVersao"
-            PROC_DIR="${IDB_DIR}/data/proximaversao/gfsis"
+            MIG_DIR="${IDB_DIR}/data/migrations/gfsis"
+            VER_FILE="${MIG_DIR}/database-version.txt"
             SCRIPT_DIR_SEM="$SCRIPT_DIR_GFSIS"
             PROC_DIR_SCR="${IDB_DIR}/data/proximaversao/scripts/gfsis"
             ;;
         2)
             SQL_DIR="$SQL_DIR_CONTROLE"
-            VER_FILE="${IDB_DIR}/data/historico-proxima-versao/versao-db-controle.txt"
             SQL_PREFIX="atualizacao"
-            PROC_DIR="${IDB_DIR}/data/proximaversao/controle"
+            MIG_DIR="${IDB_DIR}/data/migrations/controle"
+            VER_FILE="${MIG_DIR}/database-version.txt"
             SCRIPT_DIR_SEM="$SCRIPT_DIR_CONTROLE"
             PROC_DIR_SCR="${IDB_DIR}/data/proximaversao/scripts/controle"
             ;;
@@ -674,15 +733,20 @@ _definir_paths_sistema() {
             die "Opção inválida."
             ;;
     esac
-    mkdir -p "$PROC_DIR"
-    mkdir -p "$(dirname "$VER_FILE")"
+    # MIG_DIR guarda tanto os blocos tratados por data (AAAAMMDD.sql) quanto o
+    # registro de versão (database-version.txt = última data aplicada por banco).
+    mkdir -p "$MIG_DIR"
     mkdir -p "$PROC_DIR_SCR"
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Worker: aplica os arquivos de proximaversao no banco. Não pede sistema e não
-# chama finalizar/exit (usa return). Assume que _definir_paths_sistema já rodou.
-# Define ALL_OK=true quando todos os arquivos foram aplicados com sucesso.
+# Worker: aplica os blocos de proximaversao POR DATA no banco. Não pede sistema e
+# não chama finalizar/exit (usa return). Assume que _definir_paths_sistema já
+# rodou. O usuário informa uma data base (com indicação da última aplicada); são
+# aplicados, em ordem cronológica, todos os blocos com data ESTRITAMENTE MAIOR.
+# Os candidatos vêm da união do cache de tratados (MIG_DIR/AAAAMMDD.sql) com os
+# blocos ainda não tratados nos arquivos-fonte. Define ALL_OK=true quando todos
+# os blocos foram aplicados com sucesso.
 # ══════════════════════════════════════════════════════════════════════════════
 _run_proxima_versao() {
     ALL_OK=false
@@ -696,66 +760,83 @@ _run_proxima_versao() {
         die "Banco '${FULL_DBNAME}' não encontrado no Postgres. Instancie-o antes de atualizar."
     fi
 
-    # ── Versão atual do banco no registro
-    CURRENT_VER=$(grep "^${DBNAME}=" "$VER_FILE" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')
-    if [ -z "$CURRENT_VER" ]; then
-        echo ""
-        echo "Banco '$DBNAME' não encontrado no registro de versões."
-        read -p "A partir de qual número de versão deseja iniciar? " CURRENT_VER
-        if [ -z "$CURRENT_VER" ] || ! [[ "$CURRENT_VER" =~ ^[0-9]+$ ]]; then
-            die "Versão inválida. Informe apenas números."
-        fi
+    # ── Data base: indicação (amarelo) da última data aplicada no registro
+    STORED=$(grep "^${DBNAME}=" "$VER_FILE" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')
+    echo ""
+    local _default_data=""
+    if [[ "$STORED" =~ ^[0-9]{8}$ ]]; then
+        _default_data=$(_num_para_data "$STORED")
+        printf "\e[1;33m  ⓘ Última data aplicada em '%s': %s\e[0m\n" "$DBNAME" "$_default_data"
+        echo "    Enter aplica tudo após essa data, ou informe outra data base (DD/MM/AAAA)."
     else
-        ok "Versão atual de '$DBNAME': $CURRENT_VER"
+        printf "Sem histórico para '%s'. Informe a data base (aplica tudo após ela).\e[0m\n" "$DBNAME"
+    fi
+    echo ""
+    printf "\e[1;36m  ▶ "
+    read -e -i "$_default_data" DATA_INFORMADA
+    printf "\e[0m"
+
+    BASE_NUM=$(_data_para_num "$DATA_INFORMADA") || die "Data inválida. Use o formato DD/MM/AAAA."
+    printf "\e[1A\e[2K\e[1;33m  ✔ Data base: %s\e[0m\n" "$(_num_para_data "$BASE_NUM")"
+
+    # ── Coletar datas candidatas (> BASE_NUM) da união cache + arquivos-fonte.
+    #    ORIGEM[AAAAMMDD] = "cache" ou o caminho do arquivo-fonte que contém o bloco.
+    echo ""
+    echo "Buscando blocos de atualização após ${DATA_INFORMADA}..."
+
+    declare -A ORIGEM=()
+
+    # Cache: blocos já tratados por data
+    if [ -d "$MIG_DIR" ]; then
+        while IFS= read -r _cf; do
+            _cd=$(basename "$_cf" .sql)
+            [[ "$_cd" =~ ^[0-9]{8}$ ]] || continue
+            if [ "$((10#$_cd))" -gt "$((10#$BASE_NUM))" ]; then
+                ORIGEM["$_cd"]="cache"
+            fi
+        done < <(find "$MIG_DIR" -maxdepth 1 -name "*.sql" 2>/dev/null)
     fi
 
-    # ── Listar arquivos com versão acima da atual
-    echo ""
-    echo "Buscando arquivos de atualização acima da versão ${CURRENT_VER}..."
-
-    declare -a SORTABLE=()
-    while IFS= read -r f; do
-        filename=$(basename "$f")
-        num=$(echo "$filename" | sed -n "s/${SQL_PREFIX}\([0-9][0-9]*\).*/\1/p")
-        [ -z "$num" ] && continue
-        if [ "$((10#$num))" -gt "$((10#$CURRENT_VER))" ]; then
-            SORTABLE+=("${num}|${f}")
-        fi
+    # Arquivos-fonte: varredura DECRESCENTE por número, com parada antecipada.
+    # (assume número do arquivo crescente com a data — igual ao restante do idb).
+    declare -a SRC_SORT=()
+    while IFS= read -r _sf; do
+        _sfn=$(basename "$_sf")
+        _sn=$(echo "$_sfn" | sed -n "s/${SQL_PREFIX}\([0-9][0-9]*\).*/\1/p")
+        [ -z "$_sn" ] && continue
+        SRC_SORT+=("${_sn}|${_sf}")
     done < <(find "$SQL_DIR" -maxdepth 1 -name "${SQL_PREFIX}*.sql" 2>/dev/null)
 
-    if [ ${#SORTABLE[@]} -eq 0 ]; then
-        echo "Nenhum arquivo de atualização encontrado acima da versão ${CURRENT_VER}."
+    if [ ${#SRC_SORT[@]} -gt 0 ]; then
+        IFS=$'\n' SRC_DESC=($(printf '%s\n' "${SRC_SORT[@]}" | sort -t'|' -k1,1nr))
+        unset IFS
+        for _item in "${SRC_DESC[@]}"; do
+            _sf="${_item#*|}"
+            _achou_futuro=false
+            while IFS= read -r _bd; do
+                [ -z "$_bd" ] && continue
+                if [ "$((10#$_bd))" -gt "$((10#$BASE_NUM))" ]; then
+                    _achou_futuro=true
+                    # cache e arquivos mais novos (vistos antes) têm prioridade
+                    [ -z "${ORIGEM[$_bd]:-}" ] && ORIGEM["$_bd"]="$_sf"
+                fi
+            done < <(_listar_datas_fonte "$_sf")
+            # Nenhuma data futura neste arquivo → os mais antigos também não terão.
+            $_achou_futuro || break
+        done
+    fi
+
+    if [ ${#ORIGEM[@]} -eq 0 ]; then
+        echo "Nenhuma atualização à frente de ${DATA_INFORMADA}."
         echo ""
         return 0
     fi
 
-    # ── Ordenar numericamente por versão
-    IFS=$'\n' SORTED_LIST=($(printf '%s\n' "${SORTABLE[@]}" | sort -t'|' -k1,1n))
+    # ── Ordenar as datas crescente (aplicação cronológica)
+    IFS=$'\n' DATAS_ORD=($(printf '%s\n' "${!ORIGEM[@]}" | sort -n))
     unset IFS
 
-    # ── Detectar arquivos especiais (sufixo após o número) e confirmar inclusão
-    declare -a FINAL_LIST=()
-    for item in "${SORTED_LIST[@]}"; do
-        f="${item#*|}"
-        filename=$(basename "$f")
-        if [[ "$filename" =~ ^${SQL_PREFIX}[0-9]+\.sql$ ]]; then
-            FINAL_LIST+=("$item")
-        else
-            echo ""
-            printf "\e[1;33mArquivo especial detectado: %s\e[0m\n" "$filename"
-            menu "Deseja incluí-lo na atualização?" "Sim" "Não"
-            INC=$(($? + 1))
-            [ "$INC" = "1" ] && FINAL_LIST+=("$item")
-        fi
-    done
-
-    if [ ${#FINAL_LIST[@]} -eq 0 ]; then
-        echo "Nenhum arquivo selecionado para aplicar."
-        echo ""
-        return 0
-    fi
-
-    ok "Aplicando ${#FINAL_LIST[@]} arquivo(s) em '${FULL_DBNAME}'..."
+    ok "Aplicando ${#DATAS_ORD[@]} bloco(s) em '${FULL_DBNAME}'..."
 
     declare -a SUCCESS_LIST=()
     declare -a FAILED_LIST=()
@@ -768,42 +849,58 @@ _run_proxima_versao() {
         FIRST_ERR_MSG=""
         SUCCESS_LIST=()
         FAILED_LIST=()
+        _gap=false   # trava o avanço da versão no primeiro bloco que falhar
 
         echo ""
-        for item in "${FINAL_LIST[@]}"; do
-            num="${item%%|*}"
-            f="${item#*|}"
-            filename=$(basename "$f")
+        for _data in "${DATAS_ORD[@]}"; do
+            _data_fmt=$(_num_para_data "$_data")
+            TRATADO="${MIG_DIR}/${_data}.sql"
             OUT_TMP=$(mktemp)
-            PROC_FILE="${PROC_DIR}/${filename}"
 
-            if [ ! -f "$PROC_FILE" ]; then
-                printf "\e[0;90m  ↳ Processando %s...\e[0m\n" "$filename"
-                _processar_sql "$f" "$PROC_FILE"
-                printf "\e[0;90m  ↳ Versão ajustada salva em cache\e[0m\n"
+            # Tratar (extrair do fonte + _processar_sql) se ainda não estiver em cache
+            if [ ! -f "$TRATADO" ]; then
+                _src="${ORIGEM[$_data]}"
+                printf "\e[0;90m  ↳ Extraindo e tratando o bloco %s de %s...\e[0m\n" "$_data_fmt" "$(basename "$_src")"
+                RAW_TMP=$(mktemp)
+                _extrair_bloco_data "$_src" "$_data_fmt" "$RAW_TMP"
+                if [ ! -s "$RAW_TMP" ]; then
+                    printf "\e[1;31mERRO: bloco %s vazio ou não localizado em %s\e[0m\n" "$_data_fmt" "$(basename "$_src")"
+                    FAILED_LIST+=("$_data_fmt")
+                    _gap=true
+                    if [ -z "$FIRST_ERR_FILE" ]; then
+                        FIRST_ERR_FILE="$_data_fmt"
+                        FIRST_ERR_MSG="bloco vazio ou não localizado"
+                    fi
+                    rm -f "$RAW_TMP" "$OUT_TMP"
+                    continue
+                fi
+                _processar_sql "$RAW_TMP" "$TRATADO"
+                rm -f "$RAW_TMP"
+                printf "\e[0;90m  ↳ Bloco tratado salvo em cache\e[0m\n"
             else
-                printf "\e[0;90m  ↳ Usando versão ajustada do cache\e[0m\n"
+                printf "\e[0;90m  ↳ Usando bloco tratado do cache (%s)\e[0m\n" "$_data_fmt"
             fi
 
-            echo "Executando a versão ${num}..."
-            command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$PROC_FILE" > "$OUT_TMP" 2>&1
+            echo "Executando o bloco ${_data_fmt}..."
+            command psql -U "$PG_USER" --set ON_ERROR_STOP=1 -d "$FULL_DBNAME" -f "$TRATADO" > "$OUT_TMP" 2>&1
             EXIT_CODE=$?
 
             if [ $EXIT_CODE -eq 0 ]; then
-                ok "${filename} — OK"
-                LAST_OK_NUM="$num"
-                SUCCESS_LIST+=("$filename")
+                ok "${_data_fmt} — OK"
+                $_gap || LAST_OK_NUM="$_data"   # só avança enquanto não houve falha
+                SUCCESS_LIST+=("$_data_fmt")
             else
                 ERR_MSG=$(grep -m1 "ERROR:" "$OUT_TMP" 2>/dev/null || head -1 "$OUT_TMP")
-                printf "\e[1;31mERRO: %s falhou\e[0m\n" "$filename"
+                printf "\e[1;31mERRO: bloco %s falhou\e[0m\n" "$_data_fmt"
                 printf "\e[1;31m  └─ %s\e[0m\n" "$ERR_MSG"
-                FAILED_LIST+=("$filename")
+                FAILED_LIST+=("$_data_fmt")
+                _gap=true
                 if [ -z "$FIRST_ERR_FILE" ]; then
-                    FIRST_ERR_FILE="$filename"
+                    FIRST_ERR_FILE="$_data_fmt"
                     FIRST_ERR_MSG="$ERR_MSG"
                 fi
             fi
-            echo "Fim da execução da versão ${num}"
+            echo "Fim da execução do bloco ${_data_fmt}"
             rm -f "$OUT_TMP"
         done
 
@@ -814,7 +911,7 @@ _run_proxima_versao() {
         if [ ${#FAILED_LIST[@]} -gt 0 ]; then
             echo ""
             printf "\e[1;31mPrimeiro erro detectado:\e[0m\n"
-            printf "\e[1;31m  Arquivo : %s\e[0m\n" "$FIRST_ERR_FILE"
+            printf "\e[1;31m  Bloco   : %s\e[0m\n" "$FIRST_ERR_FILE"
             printf "\e[1;31m  Mensagem: %s\e[0m\n" "$FIRST_ERR_MSG"
         fi
 
@@ -825,9 +922,9 @@ _run_proxima_versao() {
             else
                 echo "${DBNAME}=${LAST_OK_NUM}" >> "$VER_FILE"
             fi
-            ok "Versão de '$DBNAME' atualizada para: ${LAST_OK_NUM}"
+            ok "Data de '$DBNAME' atualizada para: $(_num_para_data "$LAST_OK_NUM")"
         else
-            printf "\e[1;31mNenhuma atualização aplicada com sucesso. Versão não alterada.\e[0m\n"
+            printf "\e[1;31mNenhum bloco aplicado com sucesso. Data não alterada.\e[0m\n"
         fi
 
         echo ""
@@ -842,9 +939,10 @@ _run_proxima_versao() {
                         echo ""
                         echo ""
                         for _ff in "${FAILED_LIST[@]}"; do
-                            rm -f "${PROC_DIR}/${_ff}"
+                            _ffn=$(_data_para_num "$_ff")
+                            [ -n "$_ffn" ] && rm -f "${MIG_DIR}/${_ffn}.sql"
                         done
-                        ok "Refazendo processamento de ${#FINAL_LIST[@]} arquivo(s)..."
+                        ok "Refazendo processamento de ${#DATAS_ORD[@]} bloco(s)..."
                         RETRY_EXEC=true
                         break
                         ;;

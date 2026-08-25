@@ -32,7 +32,7 @@ Isso é demorado e fácil de errar. **O idb faz tudo isso para você**, de forma
 | **Instanciar banco do zero** | Baixa o backup do servidor, restaura no PostgreSQL local e deixa tudo configurado (WildFly + hosts) |
 | **Gerenciar banco existente** | Excluir e recriar, ou aplicar ajustes sem refazer tudo |
 | **Rodar script de homologação** | Aplica o script de ambiente de homologação sobre o banco |
-| **Atualizar "proximaversao"** | Aplica as *migrations* SQL incrementais que faltam, em ordem |
+| **Atualizar "proximaversao"** | Aplica, **por data**, os blocos de *migration* que faltam a partir de uma data base, em ordem cronológica |
 | **Rodar scripts da semana** | Executa os scripts de desenvolvimento da semana (`GFSIS-####.sql`) |
 | **Configurar WildFly + hosts** | Injeta o *datasource* no `standalone.xml` e adiciona `nome.localhost` no `hosts` |
 | **Cache inteligente de SQL** | Processa e reaproveita os SQLs ajustados, acelerando execuções seguintes |
@@ -298,14 +298,13 @@ Rodar a próxima-versão agora em 'gestaofacil_meucliente'?
   > Sim
     Não
 
-Rodar os scripts da semana (GFSIS-XXXX.sql) agora em 'gestaofacil_meucliente'?
-  > Sim
-    Não
+  ⓘ Sem histórico para 'meucliente'. Informe a data base (aplica tudo após ela).
+  ▶ 31/07/2026
 ```
 
 A base recém-subida reflete o estado de **produção**, que costuma estar **atrás** das migrações ainda não liberadas (a **próxima-versão**) e **sem** os scripts de teste da semana. Para evitar erros logo após subir a base, o idb pergunta — em **dois passos independentes** — se você quer aplicá-los agora:
 
-- **Próxima-versão**: aplica os arquivos de atualização acima da versão registrada (usa `versao-db-*.txt`; pergunta a versão inicial só se o banco ainda não estiver registrado).
+- **Próxima-versão**: aplica, **por data**, os blocos que ainda faltam. O idb mostra em amarelo a última data aplicada (registrada em `data/migrations/<sistema>/database-version.txt`) e aplica tudo o que vier **depois** dela; você pode digitar outra data base (`DD/MM/AAAA`). Sem histórico, ele pergunta a data base.
 - **Scripts da semana**: roda os `GFSIS-XXXX.sql`. Rodam independentemente da próxima-versão — se você responder Não à primeira e Sim à segunda, só os scripts da semana são aplicados.
 
 O sistema (gfsis/gfsiscontrole) é o mesmo já escolhido no Passo 4, sem perguntar de novo.
@@ -352,7 +351,7 @@ O banco 'gestaofacil_meucliente' já existe no Postgres. O que deseja fazer?
 |---|---|
 | **1) Excluir e recriar** | Refaz a instância do zero (baixa, restaura e configura tudo de novo) |
 | **2) Script de homologação** | Reaplica só o script de ambiente de homologação |
-| **3) Atualizar "proximaversao"** | Aplica as *migrations* SQL incrementais que faltam, em ordem |
+| **3) Atualizar "proximaversao"** | Aplica, **por data**, os blocos de *migration* que faltam a partir de uma data base, em ordem cronológica |
 | **4) Scripts da semana** | Roda os scripts de desenvolvimento da semana (`GFSIS-####.sql`) |
 | **5) Configurar standalone.xml e hosts** | Só reconfigura WildFly + hosts, sem baixar/restaurar |
 

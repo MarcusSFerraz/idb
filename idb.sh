@@ -412,9 +412,13 @@ _processar_sql() {
 # Helpers de data para a atualização "proximaversao" por bloco datado.
 # Os arquivos-fonte trazem vários blocos separados por delimitadores no formato:
 #   ----...(traços)... DD/MM/AAAA
-# seguidos do SQL daquele dia. Estes helpers convertem datas e extraem/listam
-# blocos por data. Internamente usamos AAAAMMDD (ordenável); o usuário digita
-# DD/MM/AAAA.
+# Há dois layouts, conforme o sistema:
+#   • gfsis (proximaVersao*.sql): a data vem ANTES do SQL daquele dia — o bloco
+#     fica ABAIXO do delimitador (captura "baixo").
+#   • gfsiscontrole (atualizacao*.sql): o SQL vem primeiro e a data é gravada só
+#     DEPOIS do código — o delimitador rotula o bloco ACIMA dele (captura "cima").
+# Estes helpers convertem datas e extraem/listam blocos por data. Internamente
+# usamos AAAAMMDD (ordenável); o usuário digita DD/MM/AAAA.
 # ══════════════════════════════════════════════════════════════════════════════
 # Converte "DD/MM/AAAA" -> "AAAAMMDD". Retorna 1 se o formato for inválido.
 _data_para_num() {
@@ -441,20 +445,36 @@ _listar_datas_fonte() {
     ' "$1"
 }
 
-# Extrai o bloco de uma data (DD/MM/AAAA) de um arquivo-fonte: as linhas ENTRE o
-# delimitador daquela data e o próximo delimitador (ou EOF). Grava em <saida>.
+# Extrai o bloco de uma data (DD/MM/AAAA) de um arquivo-fonte. Grava em <saida>.
+# <dir> define de que lado do delimitador está o SQL daquela data:
+#   • "baixo" (padrão, gfsis): as linhas ENTRE o delimitador da data e o próximo
+#     delimitador (ou EOF) — a data vem ANTES do código.
+#   • "cima" (gfsiscontrole): as linhas ENTRE o delimitador anterior (ou início do
+#     arquivo) e o delimitador da data — a data vem DEPOIS do código.
 _extrair_bloco_data() {
-    local _src="$1" _data="$2" _out="$3"
-    awk -v alvo="$_data" '
+    local _src="$1" _data="$2" _out="$3" _dir="${4:-baixo}"
+    awk -v alvo="$_data" -v dir="$_dir" '
         BEGIN {
             split(alvo, a, "/")
             alvo_norm = sprintf("%02d/%02d/%04d", a[1], a[2], a[3])
+            n = 0
         }
         match($0, /^-{10,}[[:space:]]+([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4})[[:space:]]*$/, m) {
             atual = sprintf("%02d/%02d/%04d", m[1], m[2], m[3])
+            if (dir == "cima") {
+                # Bloco ACIMA do delimitador: ao achar a data-alvo, emite o buffer
+                # acumulado desde o delimitador anterior (ou início do arquivo).
+                if (atual == alvo_norm) {
+                    for (i = 1; i <= n; i++) print buf[i]
+                    exit
+                }
+                n = 0
+                next
+            }
             capt = (atual == alvo_norm) ? 1 : 0
             next
         }
+        dir == "cima" { buf[++n] = $0; next }
         capt { print }
     ' "$_src" > "$_out"
 }
@@ -472,10 +492,7 @@ printf "\e[1;36m  IDB — Instance Database\e[0m\n"
 printf "\e[1;36m══════════════════════════════════════════════\e[0m\n"
 
 echo ""
-echo "Nome do banco:"
-echo ""
-printf "\e[1;36m  ▶ "
-read -e -i "$_LAST_DB" DBNAME
+read -e -p $'  Nome do banco: \001\e[1;36m\002' -i "$_LAST_DB" DBNAME
 printf "\e[0m"
 if [ -z "$DBNAME" ]; then
     die "Nome do banco não pode ser vazio."
@@ -716,6 +733,7 @@ _definir_paths_sistema() {
         1)
             SQL_DIR="$SQL_DIR_GFSIS"
             SQL_PREFIX="proximaVersao"
+            SRC_BLOCO="baixo"   # data vem ANTES do código (bloco abaixo do delimitador)
             MIG_DIR="${IDB_DIR}/data/migrations/gfsis"
             VER_FILE="${MIG_DIR}/database-version.txt"
             SCRIPT_DIR_SEM="$SCRIPT_DIR_GFSIS"
@@ -724,6 +742,7 @@ _definir_paths_sistema() {
         2)
             SQL_DIR="$SQL_DIR_CONTROLE"
             SQL_PREFIX="atualizacao"
+            SRC_BLOCO="cima"    # data vem DEPOIS do código (bloco acima do delimitador)
             MIG_DIR="${IDB_DIR}/data/migrations/controle"
             VER_FILE="${MIG_DIR}/database-version.txt"
             SCRIPT_DIR_SEM="$SCRIPT_DIR_CONTROLE"
@@ -862,7 +881,7 @@ _run_proxima_versao() {
                 _src="${ORIGEM[$_data]}"
                 printf "\e[0;90m  ↳ Extraindo e tratando o bloco %s de %s...\e[0m\n" "$_data_fmt" "$(basename "$_src")"
                 RAW_TMP=$(mktemp)
-                _extrair_bloco_data "$_src" "$_data_fmt" "$RAW_TMP"
+                _extrair_bloco_data "$_src" "$_data_fmt" "$RAW_TMP" "$SRC_BLOCO"
                 if [ ! -s "$RAW_TMP" ]; then
                     printf "\e[1;31mERRO: bloco %s vazio ou não localizado em %s\e[0m\n" "$_data_fmt" "$(basename "$_src")"
                     FAILED_LIST+=("$_data_fmt")
@@ -1328,9 +1347,7 @@ case "$SISTEMA_CHOICE" in
 
             if [ -n "$_BD_DEFAULT" ]; then
                 echo ""
-                echo "Número da BD (Enter aceita a sugestão):"
-                printf "\e[1;36m  ▶ "
-                read -e -i "$_BD_DEFAULT" BD_NUM
+                read -e -p $'  Número da BD (Enter aceita a sugestão): \001\e[1;36m\002' -i "$_BD_DEFAULT" BD_NUM
                 printf "\e[0m"
             fi
         fi
@@ -1343,17 +1360,52 @@ case "$SISTEMA_CHOICE" in
             die "Número da BD inválido. Informe apenas números."
         fi
 
-        REMOTE_FOLDER="/backup/gfsis/backup/bd${BD_NUM}"
+        REMOTE_FOLDER="/backups/atuais/bd${BD_NUM}"
+        REMOTE_FOLDER_REQUESTED="/backups/solicitados/bd${BD_NUM}_${BACKUP_DATE}_${FULL_DBNAME}"
         SSH_CMD="getbackup bd${BD_NUM} ${BACKUP_DATE} ${FULL_DBNAME}"
         ;;
     2)
         LOCAL_FOLDER="$LOCAL_BACKUP_CONTROLE"
         UPDATE_SQL="$HOMOLOG_FILE_CONTROLE"
-        # getbackupcontrole gera o backup em formato custom (.dump) na pasta
-        # /backup/gfsis/backup/controle do servidor, como "${FULL_DBNAME}.dump"
-        # — sem data no nome do arquivo (o controle não tem gestão de data).
-        REMOTE_FOLDER="/backup/gfsis/backup/controle"
-        SSH_CMD="getbackupcontrole ${FULL_DBNAME} ${BACKUP_DATE}"
+
+        # ── Sugere o número da BD a partir do cache da planilha (ou solicita manualmente)
+        echo ""
+        if [ -n "$EXCEL_PATH" ]; then
+            _garantir_cache_planilha
+            _buscar_bd_por_instancia "$DBNAME"
+            _BD_DEFAULT=""
+            case "$SUG_KIND" in
+                exact)
+                    printf "\e[1;32mEncontrado na planilha: '%s' → bd%s\e[0m\n" "$SUG_INST" "$SUG_BD"
+                    _BD_DEFAULT="$SUG_BD"
+                    ;;
+                guess)
+                    printf "\e[1;33mMais parecido na planilha: '%s' → bd%s (confirme ou ajuste)\e[0m\n" "$SUG_INST" "$SUG_BD"
+                    _BD_DEFAULT="$SUG_BD"
+                    ;;
+                *)
+                    printf "\e[1;33mNenhuma correspondência na planilha para '%s'.\e[0m\n" "$DBNAME"
+                    ;;
+            esac
+
+            if [ -n "$_BD_DEFAULT" ]; then
+                echo ""
+                read -e -p $'  Número da BD (Enter aceita a sugestão): \001\e[1;36m\002' -i "$_BD_DEFAULT" BD_NUM
+                printf "\e[0m"
+            fi
+        fi
+
+        if [ -z "$BD_NUM" ]; then
+            read -p "Informe o número da BD manualmente (ex: 5): " BD_NUM
+        fi
+        BD_NUM="$(printf '%s' "$BD_NUM" | tr -d '[:space:]')"
+        if [ -z "$BD_NUM" ] || ! [[ "$BD_NUM" =~ ^[0-9]+$ ]]; then
+            die "Número da BD inválido. Informe apenas números."
+        fi
+
+        REMOTE_FOLDER="/backups/atuais/bd${BD_NUM}"
+        REMOTE_FOLDER_REQUESTED="/backups/solicitados/bd${BD_NUM}_${BACKUP_DATE}_${FULL_DBNAME}"
+        SSH_CMD="getbackup bd${BD_NUM} ${BACKUP_DATE} ${FULL_DBNAME}"
         ;;
     *)
         die "Opção inválida: '$SISTEMA_CHOICE'. Use 1 ou 2."
@@ -1362,17 +1414,9 @@ esac
 
 mkdir -p "$LOCAL_FOLDER"
 
-# Prefixo do arquivo de backup usado para localizar, baixar e restaurar.
-#   - gfsis: os backups são datados (1 arquivo por data) → o prefixo inclui a
-#     data, garantindo 1 único registro e evitando apanhar backups de outras
-#     datas pelos curingas.
-#   - controle: o getbackupcontrole sempre gera "${FULL_DBNAME}.dump" (sem data)
-#     na home do servidor → o prefixo é apenas o nome do banco.
-if [ "$SISTEMA_CHOICE" = "2" ]; then
-    BACKUP_PREFIX="${FULL_DBNAME}"
-else
-    BACKUP_PREFIX="${FULL_DBNAME}-${BACKUP_DATE}"
-fi
+# Prefixo do arquivo de backup: inclui data em ambos os sistemas, pois o
+# getbackup sempre gera arquivos no formato "${FULL_DBNAME}-${BACKUP_DATE}.*".
+BACKUP_PREFIX="${FULL_DBNAME}-${BACKUP_DATE}"
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. Verificar se arquivo já existe localmente
@@ -1381,8 +1425,16 @@ LOCAL_DUMP=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.dump" 2>/
 LOCAL_SQL=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.sql"  2>/dev/null | head -1)
 LOCAL_GZ=$(find   "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.gz"   2>/dev/null | head -1)
 
-if [ -n "$LOCAL_DUMP" ] || [ -n "$LOCAL_SQL" ] || [ -n "$LOCAL_GZ" ]; then
-    FOUND_FILE="${LOCAL_DUMP:-${LOCAL_SQL:-$LOCAL_GZ}}"
+# controle: aceita também um dump custom/diretório SEM extensão (.dump/.sql/.gz),
+# colocado manualmente na pasta, nomeado com o prefixo do banco (ex.: gestaofacil_feller).
+LOCAL_NOEXT=""
+if [ "$SISTEMA_CHOICE" = "2" ]; then
+    LOCAL_NOEXT=$(find "$LOCAL_FOLDER" -mindepth 1 -maxdepth 1 -name "${BACKUP_PREFIX}*" \
+        ! -name "*.dump" ! -name "*.sql" ! -name "*.gz" 2>/dev/null | head -1)
+fi
+
+if [ -n "$LOCAL_DUMP" ] || [ -n "$LOCAL_SQL" ] || [ -n "$LOCAL_GZ" ] || [ -n "$LOCAL_NOEXT" ]; then
+    FOUND_FILE="${LOCAL_DUMP:-${LOCAL_SQL:-${LOCAL_GZ:-$LOCAL_NOEXT}}}"
     echo ""
     echo "Arquivo já existe localmente: $FOUND_FILE"
     menu "O que deseja fazer?" \
@@ -1405,21 +1457,22 @@ if [[ "$SKIP_DOWNLOAD" =~ ^[Ss]$ ]]; then
 else
     echo ""
     echo "Verificando se backup já existe no servidor..."
-    # Função: retorna o caminho de 1 único arquivo da data buscada no servidor
-    # (head -1 garante 1 registro mesmo que haja mais de um arquivo com a data).
+    # Função: retorna o caminho completo de 1 arquivo da data buscada no servidor.
+    # Usa pscp (SFTP) para listar a pasta — o servidor só aceita SFTP para browse,
+    # não comandos shell arbitrários (ls via plink seria rejeitado pelo shell restrito).
     _remote_backup_path() {
-        echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch "${SSH_USER}@${SSH_HOST}" \
-            "bash -l -c 'ls -1 ${REMOTE_FOLDER}/${BACKUP_PREFIX}* 2>/dev/null | head -1'" 2>/dev/null | tr -d '\r\n'
+        local _folder="${1:-$REMOTE_FOLDER}"
+        local _fname
+        _fname=$("$PSCP" -pw "$SSH_PASS" -sftp -batch -ls \
+            "${SSH_USER}@${SSH_HOST}:${_folder}/" 2>/dev/null \
+            | awk '{print $NF}' | grep "^${BACKUP_PREFIX}" | head -1)
+        [ -n "$_fname" ] && printf '%s/%s\n' "$_folder" "$_fname"
     }
 
     REMOTE_FILE=$(_remote_backup_path)
-
-    # No controle o dump é "${FULL_DBNAME}.dump" (sem data): um arquivo de outra
-    # data pode ter sobrado na home do servidor de uma execução anterior. Como o
-    # nome não distingue a data, forçamos a regeração via getbackupcontrole para
-    # garantir o backup da data solicitada.
-    if [ "$SISTEMA_CHOICE" = "2" ]; then
-        REMOTE_FILE=""
+    # Se não estava nos semanais, verifica se já foi solicitado anteriormente.
+    if [ -z "$REMOTE_FILE" ]; then
+        REMOTE_FILE=$(_remote_backup_path "$REMOTE_FOLDER_REQUESTED")
     fi
 
     if [ -n "$REMOTE_FILE" ]; then
@@ -1427,18 +1480,28 @@ else
     else
         echo "Arquivo não encontrado no servidor. Iniciando download do backup..."
         echo "Comando: $SSH_CMD"
-        echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch "${SSH_USER}@${SSH_HOST}" "bash -l -c '${SSH_CMD}'"
+        # O servidor só aceita o comando getbackup diretamente (sem wrapper bash -l -c).
+        # Captura a saída para extrair o caminho "Disponivel via SFTP: ..." que o
+        # servidor imprime ao concluir, evitando uma segunda consulta de listagem.
+        _GB_OUTPUT=$(echo "$SSH_PASS" | "$PLINK" -ssh -pw "$SSH_PASS" -batch \
+            "${SSH_USER}@${SSH_HOST}" "${SSH_CMD}" 2>&1)
+        _GB_EXIT=$?
+        printf '%s\n' "$_GB_OUTPUT"
 
-        if [ $? -ne 0 ]; then
+        if [ $_GB_EXIT -ne 0 ]; then
             die "Falha ao executar o comando remoto no servidor ${SSH_HOST}."
         fi
 
-        # Reconsulta o servidor para obter o caminho exato do arquivo recém-baixado
-        # (1 único registro, restrito à data). Se nada surgir com a data buscada,
-        # aborta — evita transferir um backup de data diferente.
-        REMOTE_FILE=$(_remote_backup_path)
+        # Extrai o caminho da linha "Disponivel via SFTP: /caminho/arquivo"
+        REMOTE_FILE=$(printf '%s\n' "$_GB_OUTPUT" \
+            | grep -i 'Disponivel via SFTP:' \
+            | sed 's/.*Disponivel via SFTP:[[:space:]]*//' | tr -d '\r\n')
+        # Fallback: caso o servidor não emita a linha com o caminho, consulta via pscp.
         if [ -z "$REMOTE_FILE" ]; then
-            die "Backup da data ${BACKUP_DATE} não encontrado no servidor após o download em ${REMOTE_FOLDER}."
+            REMOTE_FILE=$(_remote_backup_path "$REMOTE_FOLDER_REQUESTED")
+        fi
+        if [ -z "$REMOTE_FILE" ]; then
+            die "Backup da data ${BACKUP_DATE} não encontrado no servidor após o download em ${REMOTE_FOLDER_REQUESTED}."
         fi
     fi
 
@@ -1498,6 +1561,14 @@ createdb -U "$PG_USER" "$FULL_DBNAME"
 DUMP_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.dump" 2>/dev/null | head -1)
 SQL_FILE=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.sql"  2>/dev/null | head -1)
 
+# controle: dump custom/diretório SEM extensão (.dump/.sql/.gz) colocado manualmente,
+# nomeado com o prefixo do banco. Restaurado via pg_restore (não via psql -f).
+NOEXT_FILE=""
+if [ "$SISTEMA_CHOICE" = "2" ]; then
+    NOEXT_FILE=$(find "$LOCAL_FOLDER" -mindepth 1 -maxdepth 1 -name "${BACKUP_PREFIX}*" \
+        ! -name "*.dump" ! -name "*.sql" ! -name "*.gz" 2>/dev/null | head -1)
+fi
+
 echo ""
 if [ -n "$DUMP_FILE" ]; then
     ok "Restaurando dump: $DUMP_FILE"
@@ -1507,6 +1578,10 @@ elif [ -n "$SQL_FILE" ]; then
     ok "Restaurando SQL: $SQL_FILE"
     command psql -U "$PG_USER" -d "$FULL_DBNAME" -f "$SQL_FILE"
     [ $? -ne 0 ] && die "Falha no psql restore para o banco '${FULL_DBNAME}'."
+elif [ -n "$NOEXT_FILE" ]; then
+    ok "Restaurando dump (sem extensão) via pg_restore: $NOEXT_FILE"
+    pg_restore --clean --if-exists --verbose -U "$PG_USER" -d "$FULL_DBNAME" "$NOEXT_FILE"
+    [ $? -ne 0 ] && die "Falha no pg_restore para o banco '${FULL_DBNAME}'."
 else
     die "Nenhum arquivo encontrado em '${LOCAL_FOLDER}' para '${DBNAME}'. Verifique se o download foi concluído."
 fi

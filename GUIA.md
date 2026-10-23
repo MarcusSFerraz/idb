@@ -270,6 +270,8 @@ Criando banco 'gestaofacil_meucliente'...
 
 O idb cria o banco `gestaofacil_meucliente` no PostgreSQL local e restaura o backup (via `pg_restore` para `.dump` ou `psql` para `.sql`). Se você escolheu **recriar**, ele antes encerra as conexões ativas e exclui o banco antigo.
 
+> 💡 **Controle — dump sem extensão:** no sistema **gfsiscontrole**, se você tiver colocado manualmente na pasta `data/backup/controle` um dump **sem extensão** (`.dump`/`.sql`/`.gz`) — um dump em formato *custom* ou *diretório*, nomeado com o prefixo do banco (ex.: `gestaofacil_meucliente`) — o idb reconhece esse arquivo no passo anterior (oferecendo pular o download) e o restaura via `pg_restore --clean --if-exists --verbose`. Quando existir também um `.dump`, ele tem prioridade.
+
 ### Passo 7 — Script de homologação
 
 ```text

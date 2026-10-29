@@ -1367,45 +1367,6 @@ case "$SISTEMA_CHOICE" in
     2)
         LOCAL_FOLDER="$LOCAL_BACKUP_CONTROLE"
         UPDATE_SQL="$HOMOLOG_FILE_CONTROLE"
-
-        # ── Sugere o número da BD a partir do cache da planilha (ou solicita manualmente)
-        echo ""
-        if [ -n "$EXCEL_PATH" ]; then
-            _garantir_cache_planilha
-            _buscar_bd_por_instancia "$DBNAME"
-            _BD_DEFAULT=""
-            case "$SUG_KIND" in
-                exact)
-                    printf "\e[1;32mEncontrado na planilha: '%s' → bd%s\e[0m\n" "$SUG_INST" "$SUG_BD"
-                    _BD_DEFAULT="$SUG_BD"
-                    ;;
-                guess)
-                    printf "\e[1;33mMais parecido na planilha: '%s' → bd%s (confirme ou ajuste)\e[0m\n" "$SUG_INST" "$SUG_BD"
-                    _BD_DEFAULT="$SUG_BD"
-                    ;;
-                *)
-                    printf "\e[1;33mNenhuma correspondência na planilha para '%s'.\e[0m\n" "$DBNAME"
-                    ;;
-            esac
-
-            if [ -n "$_BD_DEFAULT" ]; then
-                echo ""
-                read -e -p $'  Número da BD (Enter aceita a sugestão): \001\e[1;36m\002' -i "$_BD_DEFAULT" BD_NUM
-                printf "\e[0m"
-            fi
-        fi
-
-        if [ -z "$BD_NUM" ]; then
-            read -p "Informe o número da BD manualmente (ex: 5): " BD_NUM
-        fi
-        BD_NUM="$(printf '%s' "$BD_NUM" | tr -d '[:space:]')"
-        if [ -z "$BD_NUM" ] || ! [[ "$BD_NUM" =~ ^[0-9]+$ ]]; then
-            die "Número da BD inválido. Informe apenas números."
-        fi
-
-        REMOTE_FOLDER="/backups/atuais/bd${BD_NUM}"
-        REMOTE_FOLDER_REQUESTED="/backups/solicitados/bd${BD_NUM}_${BACKUP_DATE}_${FULL_DBNAME}"
-        SSH_CMD="getbackup bd${BD_NUM} ${BACKUP_DATE} ${FULL_DBNAME}"
         ;;
     *)
         die "Opção inválida: '$SISTEMA_CHOICE'. Use 1 ou 2."
@@ -1433,19 +1394,36 @@ if [ "$SISTEMA_CHOICE" = "2" ]; then
         ! -name "*.dump" ! -name "*.sql" ! -name "*.gz" 2>/dev/null | head -1)
 fi
 
+# controle: fallback sem data — busca só pelo nome do banco caso nenhum arquivo com data seja encontrado.
+if [ "$SISTEMA_CHOICE" = "2" ] && [ -z "$LOCAL_DUMP" ] && [ -z "$LOCAL_SQL" ] && [ -z "$LOCAL_GZ" ] && [ -z "$LOCAL_NOEXT" ]; then
+    LOCAL_DUMP=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.dump" 2>/dev/null | head -1)
+    LOCAL_SQL=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.sql"  2>/dev/null | head -1)
+    LOCAL_GZ=$(find   "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.gz"   2>/dev/null | head -1)
+    LOCAL_NOEXT=$(find "$LOCAL_FOLDER" -mindepth 1 -maxdepth 1 -name "${FULL_DBNAME}*" \
+        ! -name "*.dump" ! -name "*.sql" ! -name "*.gz" 2>/dev/null | head -1)
+fi
+
 if [ -n "$LOCAL_DUMP" ] || [ -n "$LOCAL_SQL" ] || [ -n "$LOCAL_GZ" ] || [ -n "$LOCAL_NOEXT" ]; then
     FOUND_FILE="${LOCAL_DUMP:-${LOCAL_SQL:-${LOCAL_GZ:-$LOCAL_NOEXT}}}"
     echo ""
     echo "Arquivo já existe localmente: $FOUND_FILE"
-    menu "O que deseja fazer?" \
-        "Usar arquivo existente e pular o download" \
-        "Baixar o backup novamente do servidor"
-    LOCAL_CHOICE=$(($? + 1))
-    case "$LOCAL_CHOICE" in
-        2) SKIP_DOWNLOAD="n" ;;
-        *) SKIP_DOWNLOAD="S" ;;
-    esac
+    if [ "$SISTEMA_CHOICE" = "2" ]; then
+        ok "gfsis controle: usando arquivo local (backup vem apenas da máquina local)."
+        SKIP_DOWNLOAD="S"
+    else
+        menu "O que deseja fazer?" \
+            "Usar arquivo existente e pular o download" \
+            "Baixar o backup novamente do servidor"
+        LOCAL_CHOICE=$(($? + 1))
+        case "$LOCAL_CHOICE" in
+            2) SKIP_DOWNLOAD="n" ;;
+            *) SKIP_DOWNLOAD="S" ;;
+        esac
+    fi
 else
+    if [ "$SISTEMA_CHOICE" = "2" ]; then
+        die "Nenhum arquivo de backup encontrado em ${LOCAL_FOLDER}. Para gfsis controle, coloque o backup manualmente nessa pasta e tente novamente."
+    fi
     SKIP_DOWNLOAD="n"
 fi
 
@@ -1489,6 +1467,25 @@ else
         printf '%s\n' "$_GB_OUTPUT"
 
         if [ $_GB_EXIT -ne 0 ]; then
+            if printf '%s\n' "$_GB_OUTPUT" | grep -qi "host key\|SECURITY BREACH\|Cannot confirm"; then
+                echo ""
+                printf "\e[1;33m══════════════════════════════════════════════\e[0m\n"
+                printf "\e[1;33m  Chave SSH do servidor foi alterada\e[0m\n"
+                printf "\e[1;33m══════════════════════════════════════════════\e[0m\n"
+                echo ""
+                printf "Para resolver, siga os passos abaixo:\n"
+                echo ""
+                printf "  \e[1;36m1)\e[0m Abra o Git Bash\n"
+                printf "  \e[1;36m2)\e[0m Rode o comando:\n"
+                echo ""
+                printf "       \e[1;32mplink -ssh -pw %s %s@%s\e[0m\n" "$SSH_PASS" "$SSH_USER" "$SSH_HOST"
+                echo ""
+                printf "       Quando perguntar sobre a nova chave, digite \e[1;32my\e[0m e Enter.\n"
+                printf "  \e[1;36m3)\e[0m Volte ao IDB e refaça o processo\n"
+                echo ""
+                finalizar
+                exit 1
+            fi
             die "Falha ao executar o comando remoto no servidor ${SSH_HOST}."
         fi
 
@@ -1566,6 +1563,14 @@ SQL_FILE=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${BACKUP_PREFIX}*.sql"  2>/d
 NOEXT_FILE=""
 if [ "$SISTEMA_CHOICE" = "2" ]; then
     NOEXT_FILE=$(find "$LOCAL_FOLDER" -mindepth 1 -maxdepth 1 -name "${BACKUP_PREFIX}*" \
+        ! -name "*.dump" ! -name "*.sql" ! -name "*.gz" 2>/dev/null | head -1)
+fi
+
+# controle: fallback sem data — se não achou nada com data, busca só pelo nome do banco.
+if [ "$SISTEMA_CHOICE" = "2" ] && [ -z "$DUMP_FILE" ] && [ -z "$SQL_FILE" ] && [ -z "$NOEXT_FILE" ]; then
+    DUMP_FILE=$(find "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.dump" 2>/dev/null | head -1)
+    SQL_FILE=$(find  "$LOCAL_FOLDER" -maxdepth 1 -name "${FULL_DBNAME}*.sql"  2>/dev/null | head -1)
+    NOEXT_FILE=$(find "$LOCAL_FOLDER" -mindepth 1 -maxdepth 1 -name "${FULL_DBNAME}*" \
         ! -name "*.dump" ! -name "*.sql" ! -name "*.gz" 2>/dev/null | head -1)
 fi
 

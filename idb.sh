@@ -305,7 +305,7 @@ _processar_sql() {
         # (ex.: "add column if not exists") não eram reconhecidas e o idb acabava
         # duplicando o "IF NOT EXISTS". Vale para TODAS as regras abaixo.
         IGNORECASE = 1
-        in_constr = 0; in_alter = 0; in_upd = 0
+        in_constr = 0; in_alter = 0; in_upd = 0; in_do = 0
         buf = ""; alter_header = ""; conname = ""
         n_alter = 0
         print "-- Auto-processado por idb: constraints protegidas, indices com IF NOT EXISTS, UPDATEs removidos"
@@ -334,6 +334,16 @@ _processar_sql() {
         # ── ADD COLUMN: garantir IF NOT EXISTS (aplica antes de qualquer outra logica)
         if ($0 !~ /^[[:space:]]*--/ && $0 ~ /ADD[[:space:]]+COLUMN[[:space:]]/ && $0 !~ /ADD[[:space:]]+COLUMN[[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS/) {
             sub(/ADD[[:space:]]+COLUMN[[:space:]]+/, "ADD COLUMN IF NOT EXISTS ", $0)
+        }
+
+        # ── Bloco DO $$ ... END $$: passar sem transformar o interior
+        if (!in_constr && !in_alter && !in_upd && !in_do && $0 ~ /^[[:space:]]*DO[[:space:]]+\$/) {
+            in_do = 1
+            print; next
+        }
+        if (in_do) {
+            if ($0 ~ /END[[:space:]]+\$[^$]*\$[[:space:]]*;/) in_do = 0
+            print; next
         }
 
         # ── Remover UPDATEs de nivel superior
@@ -505,9 +515,8 @@ echo "$DBNAME" > "$_LAST_DB_FILE"
 FULL_DBNAME="gestaofacil_${DBNAME}"
 
 menu "O que deseja fazer?" \
-    "Instanciar/Gerenciar banco" \
-    "Limpar arquivos \"proxima-versao\" manipulados (cache)" \
-    "Atualizar cache da planilha (Banco)"
+    "Gerenciar banco de dados" \
+    "Limpeza de cache"
 ACAO_PRINCIPAL=$(($? + 1))
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -522,11 +531,11 @@ _acao_rodar_scripts_semana() {
     case "$SIS_SCR" in
         1)
             _SCR_DIR="$SCRIPT_DIR_GFSIS"
-            _SCR_PROC_DIR="${IDB_DIR}/data/proximaversao/scripts/gfsis"
+            _SCR_PROC_DIR="${IDB_DIR}/data/scripts/gfsis"
             ;;
         2)
             _SCR_DIR="$SCRIPT_DIR_CONTROLE"
-            _SCR_PROC_DIR="${IDB_DIR}/data/proximaversao/scripts/controle"
+            _SCR_PROC_DIR="${IDB_DIR}/data/scripts/controle"
             ;;
         *) die "Opção inválida." ;;
     esac
@@ -615,42 +624,177 @@ _acao_rodar_scripts_semana() {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Função: limpar arquivos "proxima-versao" manipulados (cache)
+# Helpers e funções do submenu de Limpeza de cache
 # ══════════════════════════════════════════════════════════════════════════════
-_acao_limpar_cache() {
-    # Cache de blocos tratados por data (data/migrations/*/AAAAMMDD.sql) + cache
-    # dos scripts da semana (data/proximaversao/scripts/*). O filtro "*.sql"
-    # preserva os database-version.txt (registro de versão) automaticamente.
-    _CACHE_DIRS=("${IDB_DIR}/data/migrations" "${IDB_DIR}/data/proximaversao/scripts")
-    _CACHE_COUNT=$(find "${_CACHE_DIRS[@]}" -type f -name "*.sql" 2>/dev/null | wc -l)
 
+# Pede uma data limite ao usuário (DD/MM/AAAA). Retorna YYYYMMDD via stdout,
+# ou string vazia se o usuário deixar em branco. Repete até formato válido.
+_pedir_data_limite() {
+    while true; do
+        read -e -p $'  Data limite \e[0;90m(DD/MM/AAAA — o que vier antes será excluído; Enter para excluir tudo)\e[0m: ' _dl_input
+        if [ -z "$_dl_input" ]; then
+            echo ""
+            return 0
+        fi
+        local _dl_num
+        if ! _dl_num=$(_data_para_num "$_dl_input" 2>/dev/null); then
+            printf "\e[1;31m  Formato inválido. Use DD/MM/AAAA.\e[0m\n"
+            continue
+        fi
+        echo "$_dl_num"
+        return 0
+    done
+}
+
+# Opção 1: limpar cache de proxima-versao/atualizacao.sql (data/proximaversao/)
+_acao_limpar_proxima_versao() {
     echo ""
-    if [ "$_CACHE_COUNT" -eq 0 ]; then
-        echo "Nenhum bloco tratado encontrado em cache."
-        echo ""
-        finalizar
-        exit 0
-    fi
+    menu "Sistema:" "gfsis" "controle" "ambos"
+    local _sis=$(($? + 1))
 
-    printf "\e[1;33m%d arquivo(s) em cache:\e[0m\n" "$_CACHE_COUNT"
-    find "${_CACHE_DIRS[@]}" -type f -name "*.sql" 2>/dev/null | sort | while IFS= read -r _cf; do
-        printf "  • %s\n" "${_cf#${IDB_DIR}/data/}"
+    local _dirs=()
+    case "$_sis" in
+        1) _dirs=("${IDB_DIR}/data/proximaversao/gfsis") ;;
+        2) _dirs=("${IDB_DIR}/data/proximaversao/controle") ;;
+        3) _dirs=("${IDB_DIR}/data/proximaversao/gfsis" "${IDB_DIR}/data/proximaversao/controle") ;;
+    esac
+
+    local _data_limite
+    _data_limite=$(_pedir_data_limite)
+    echo ""
+
+    local _removed=0
+    for _dir in "${_dirs[@]}"; do
+        [ -d "$_dir" ] || continue
+        for _f in "$_dir"/*.sql; do
+            [ -f "$_f" ] || continue
+            local _bn
+            _bn=$(basename "$_f" .sql)
+            # Ignora database-version.txt e qualquer nome não-numérico
+            [[ "$_bn" =~ ^[0-9]{8}$ ]] || continue
+            if [ -z "$_data_limite" ] || [[ "$_bn" < "$_data_limite" ]]; then
+                rm -f "$_f"
+                ((_removed++))
+            fi
+        done
     done
 
-    echo ""
-    menu "Limpar todo o cache de blocos tratados?" "Sim, limpar tudo" "Cancelar"
-    _CACHE_CONFIRM=$(($? + 1))
-    if [ "$_CACHE_CONFIRM" != "1" ]; then
-        echo "Operação cancelada."
-        finalizar
-        exit 0
+    if [ "$_removed" -eq 0 ]; then
+        echo "Nenhum arquivo encontrado para exclusão."
+    else
+        ok "${_removed} arquivo(s) removido(s) do cache de proxima-versao/atualizacao.sql."
     fi
-
-    find "${_CACHE_DIRS[@]}" -type f -name "*.sql" -delete 2>/dev/null
-    echo ""
-    ok "${_CACHE_COUNT} arquivo(s) removido(s) do cache."
     finalizar
     exit 0
+}
+
+# Opção 2: limpar cache de scripts GFSIS-XXX.sql (data/scripts/)
+_acao_limpar_scripts_semana() {
+    echo ""
+    local _dirs=(
+        "${IDB_DIR}/data/scripts/gfsis"
+        "${IDB_DIR}/data/scripts/controle"
+    )
+
+    local _data_limite
+    _data_limite=$(_pedir_data_limite)
+    echo ""
+
+    local _removed=0
+    if [ -z "$_data_limite" ]; then
+        _removed=$(find "${_dirs[@]}" -type f -name "*.sql" 2>/dev/null | wc -l)
+        find "${_dirs[@]}" -type f -name "*.sql" -delete 2>/dev/null
+    else
+        # Cria arquivo de referência com o timestamp da data limite para comparação de mtime
+        local _tmp_ref
+        _tmp_ref=$(mktemp)
+        touch -t "${_data_limite:0:8}0000" "$_tmp_ref"
+        while IFS= read -r _f; do
+            rm -f "$_f"
+            ((_removed++))
+        done < <(find "${_dirs[@]}" -type f -name "*.sql" ! -newer "$_tmp_ref" 2>/dev/null)
+        rm -f "$_tmp_ref"
+    fi
+
+    if [ "$_removed" -eq 0 ]; then
+        echo "Nenhum arquivo encontrado para exclusão."
+    else
+        ok "${_removed} arquivo(s) removido(s) do cache de scripts GFSIS-XXX."
+    fi
+    finalizar
+    exit 0
+}
+
+# Opção 3: limpar cache da planilha
+_acao_limpar_planilha() {
+    echo ""
+    if [ ! -f "$_PLANILHA_CACHE" ]; then
+        echo "Cache da planilha não encontrado (já estava limpo)."
+    else
+        rm -f "$_PLANILHA_CACHE"
+        ok "Cache da planilha removido."
+    fi
+    finalizar
+    exit 0
+}
+
+# Opção 4: limpar backups
+_acao_limpar_backups() {
+    echo ""
+    local _dirs=("$LOCAL_BACKUP_GFSIS" "$LOCAL_BACKUP_CONTROLE")
+
+    local _data_limite
+    _data_limite=$(_pedir_data_limite)
+    echo ""
+
+    local _removed=0
+    for _dir in "${_dirs[@]}"; do
+        [ -d "$_dir" ] || continue
+        while IFS= read -r _f; do
+            local _bn
+            _bn=$(basename "$_f")
+            if [ -z "$_data_limite" ]; then
+                rm -f "$_f"
+                ((_removed++))
+            else
+                # Extrai YYYY-MM-DD do nome do arquivo (ex: gestaofacil_mydb-2026-10-23.dump)
+                local _file_date
+                _file_date=$(echo "$_bn" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | tail -1)
+                if [ -n "$_file_date" ]; then
+                    local _file_date_num="${_file_date//-/}"
+                    if [[ "$_file_date_num" < "$_data_limite" ]]; then
+                        rm -f "$_f"
+                        ((_removed++))
+                    fi
+                fi
+            fi
+        done < <(find "$_dir" -maxdepth 1 -type f 2>/dev/null)
+    done
+
+    if [ "$_removed" -eq 0 ]; then
+        echo "Nenhum backup encontrado para exclusão."
+    else
+        ok "${_removed} backup(s) removido(s)."
+    fi
+    finalizar
+    exit 0
+}
+
+# Submenu de Limpeza de cache (opção 2 do menu principal)
+_menu_gestao_ferramenta() {
+    echo ""
+    menu "Limpeza de cache — o que deseja limpar?" \
+        "Limpar proxima-versao/atualizacao.sql" \
+        "Limpar GFSIS-XXX.sql diário" \
+        "Limpar planilha" \
+        "Limpar backups"
+    local _opcao_gc=$(($? + 1))
+    case "$_opcao_gc" in
+        1) _acao_limpar_proxima_versao ;;
+        2) _acao_limpar_scripts_semana ;;
+        3) _acao_limpar_planilha ;;
+        4) _acao_limpar_backups ;;
+    esac
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -734,19 +878,19 @@ _definir_paths_sistema() {
             SQL_DIR="$SQL_DIR_GFSIS"
             SQL_PREFIX="proximaVersao"
             SRC_BLOCO="baixo"   # data vem ANTES do código (bloco abaixo do delimitador)
-            MIG_DIR="${IDB_DIR}/data/migrations/gfsis"
+            MIG_DIR="${IDB_DIR}/data/proximaversao/gfsis"
             VER_FILE="${MIG_DIR}/database-version.txt"
             SCRIPT_DIR_SEM="$SCRIPT_DIR_GFSIS"
-            PROC_DIR_SCR="${IDB_DIR}/data/proximaversao/scripts/gfsis"
+            PROC_DIR_SCR="${IDB_DIR}/data/scripts/gfsis"
             ;;
         2)
             SQL_DIR="$SQL_DIR_CONTROLE"
             SQL_PREFIX="atualizacao"
             SRC_BLOCO="cima"    # data vem DEPOIS do código (bloco acima do delimitador)
-            MIG_DIR="${IDB_DIR}/data/migrations/controle"
+            MIG_DIR="${IDB_DIR}/data/proximaversao/controle"
             VER_FILE="${MIG_DIR}/database-version.txt"
             SCRIPT_DIR_SEM="$SCRIPT_DIR_CONTROLE"
-            PROC_DIR_SCR="${IDB_DIR}/data/proximaversao/scripts/controle"
+            PROC_DIR_SCR="${IDB_DIR}/data/scripts/controle"
             ;;
         *)
             die "Opção inválida."
@@ -1254,14 +1398,9 @@ _acao_atualizar_cache_planilha() {
 # ══════════════════════════════════════════════════════════════════════════════
 # Dispatch do menu principal
 # ══════════════════════════════════════════════════════════════════════════════
-# Opção 2 do menu principal: limpar cache (não depende do banco existir)
+# Opção 2 do menu principal: limpeza de cache (não depende do banco existir)
 if [ "$ACAO_PRINCIPAL" = "2" ]; then
-    _acao_limpar_cache
-fi
-
-# Opção 3 do menu principal: atualizar cache da planilha (não depende do banco existir)
-if [ "$ACAO_PRINCIPAL" = "3" ]; then
-    _acao_atualizar_cache_planilha
+    _menu_gestao_ferramenta
 fi
 
 # Opção 1 do menu principal: Instanciar/Gerenciar banco
@@ -1271,12 +1410,12 @@ command psql -U "$PG_USER" -tA -o "$_PG_TMP" -c "SELECT 1 FROM pg_database WHERE
 _DB_CHECK=$(tr -d '[:space:]' < "$_PG_TMP")
 rm -f "$_PG_TMP"
 if [ "$_DB_CHECK" = "1" ]; then
-    menu "O banco '$FULL_DBNAME' já existe no Postgres. O que deseja fazer?" \
-        "Excluir e recriar o banco" \
-        "Rodar script de ambiente de homologação" \
-        "Atualizar \"proximaversao\"" \
-        "Rodar scripts das demandas semanais" \
-        "Verificar/configurar standalone.xml e hosts" \
+    menu "O banco '$FULL_DBNAME' já existe. O que deseja fazer?" \
+        "Recriar" \
+        "Aplicar homologação" \
+        "Atualizar proximaversao.sql" \
+        "Aplicar scripts (GFSIS-XXX.sql)" \
+        "Configurar standalone.xml e hosts" \
         "Cancelar"
     DB_ACTION=$(($? + 1))
     case "$DB_ACTION" in

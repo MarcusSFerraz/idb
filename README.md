@@ -58,43 +58,52 @@ Senha do PostgreSQL
 
 ## Menu principal
 
-Após informar o nome do banco (ex: `certificaminas`), o menu oferece duas ações:
+Após informar o nome do banco (ex: `certificaminas`), o menu oferece duas opções:
 
 ```
 O que deseja fazer?
-  1) Instanciar/Gerenciar banco
-  2) Limpar arquivos "proxima-versao" manipulados (cache)
-  3) Atualizar cache da planilha (Banco)
+  1) Gerenciar banco de dados
+  2) Limpeza de cache
 ```
 
-A opção **1) Instanciar/Gerenciar banco** verifica se o banco já existe no Postgres local:
+A opção **1) Gerenciar banco de dados** verifica se o banco já existe no Postgres local:
 
 - **Banco não existe:** segue direto para o fluxo de instanciação completa.
 - **Banco já existe:** abre o submenu de gerenciamento:
 
 ```
-O banco 'gestaofacil_xxx' já existe no Postgres. O que deseja fazer?
-  1) Excluir e recriar o banco
-  2) Rodar script de ambiente de homologação
-  3) Atualizar "proximaversao"
-  4) Rodar scripts das demandas semanais
-  5) Verificar/configurar standalone.xml e hosts
+O banco 'gestaofacil_xxx' já existe. O que deseja fazer?
+  1) Recriar
+  2) Aplicar homologação
+  3) Atualizar proximaversao.sql
+  4) Aplicar scripts (GFSIS-XXX.sql)
+  5) Configurar standalone.xml e hosts
   6) Cancelar
+```
+
+A opção **2) Limpeza de cache** abre um submenu independente do banco:
+
+```
+Limpeza de cache — o que deseja limpar?
+  1) Limpar proxima-versao/atualizacao.sql
+  2) Limpar GFSIS-XXX.sql diário
+  3) Limpar planilha
+  4) Limpar backups
 ```
 
 ---
 
 ### Instanciar banco completo
 
-> Acionado pela opção **1) Instanciar/Gerenciar banco** quando o banco **não existe**, ou pela opção **1) Excluir e recriar o banco** do submenu de gerenciamento.
+> Acionado pela opção **1) Gerenciar banco de dados** quando o banco **não existe**, ou pela opção **1) Recriar** do submenu de gerenciamento.
 
 Fluxo completo de provisionamento de uma instância do zero:
 
 1. **Verifica se o banco já existe** no Postgres local
-   - Se já existir, é exibido o submenu de gerenciamento (ver acima); a opção "Excluir e recriar o banco" marca o banco para exclusão e segue este fluxo
+   - Se já existir, é exibido o submenu de gerenciamento (ver acima); a opção "Recriar" marca o banco para exclusão e segue este fluxo
 2. **Pergunta a data do backup** (formato `dd/MM/yyyy` — Enter = ontem)
 3. **Seleciona o sistema**: `gfsis` ou `gfsiscontrole`
-   - Para `gfsis`: descobre o número da BD (ex: `bd6`) a partir de um **cache** da planilha `Alocação Servidores.xlsx` (aba "Banco"). O cache é gerado na primeira busca (lendo o Excel uma única vez) e salvo em `data/planilha-banco-cache.txt`; nas próximas vezes a busca é instantânea (sem abrir o Excel). O idb **sugere** a BD da instância digitada — **Enter aceita** a sugestão ou você digita outro número. Se `EXCEL_PATH` não estiver configurado ou não houver correspondência, solicita o número manualmente. Use a opção **3) Atualizar cache da planilha** do menu principal para reconstruir o cache quando a planilha mudar
+   - Para `gfsis`: descobre o número da BD (ex: `bd6`) a partir de um **cache** da planilha `Alocação Servidores.xlsx` (aba "Banco"). O cache é gerado na primeira busca (lendo o Excel uma única vez) e salvo em `data/planilha-banco-cache.txt`; nas próximas vezes a busca é instantânea (sem abrir o Excel). O idb **sugere** a BD da instância digitada — **Enter aceita** a sugestão ou você digita outro número. Se `EXCEL_PATH` não estiver configurado ou não houver correspondência, solicita o número manualmente. Use **Limpeza de cache → Limpar planilha** no menu principal para forçar a atualização quando a planilha mudar
 4. **Verifica se o backup já existe localmente** — pergunta se quer usar ou baixar novamente
 5. **Acessa o servidor de backup via SSH** (plink) para verificar/acionar o download do arquivo no S3
 6. **Baixa o arquivo** via pscp (SFTP) para a pasta local de backup
@@ -107,7 +116,7 @@ Fluxo completo de provisionamento de uma instância do zero:
 
 ---
 
-### Rodar script de ambiente de homologação
+### Aplicar homologação
 
 > Submenu de gerenciamento → opção **2** (disponível apenas quando o banco já existe).
 
@@ -120,7 +129,7 @@ O caminho completo do arquivo é perguntado uma única vez na entrevista inicial
 
 ---
 
-### Atualizar "proximaversao"
+### Atualizar proximaversao.sql
 
 > Submenu de gerenciamento → opção **3** (disponível apenas quando o banco já existe).
 
@@ -152,6 +161,8 @@ Aplica migrations SQL incrementais **por data** em um banco já existente. Os ar
 7. Se houver falhas: aparece o botão **R (azul)** para **refazer o processamento** — ao pressionar R, o cache dos blocos que falharam é invalidado, permitindo que correções sejam reprocessadas
 8. Se não houver falhas e os scripts da semana foram solicitados: executa-os em sequência antes de finalizar
 
+> Para invalidar apenas os arquivos que falharam sem limpar o cache inteiro, use o botão **R** ao final desta ação.
+
 **Registro de versões (por data):**
 
 ```
@@ -176,7 +187,7 @@ Cada bloco tratado fica em `data/migrations/{gfsis|controle}/AAAAMMDD.sql` e é 
 
 ---
 
-### Rodar scripts das demandas semanais (GFSIS-XXXX.sql)
+### Aplicar scripts (GFSIS-XXX.sql)
 
 > Submenu de gerenciamento → opção **4** (disponível apenas quando o banco já existe).
 
@@ -193,41 +204,14 @@ Executa os scripts de desenvolvimento da semana em um banco já existente:
 2. Verifica se o banco existe no Postgres
 3. Lista todos os arquivos `GFSIS-*.sql` encontrados, ordenados numericamente
 4. Pede confirmação antes de executar
-5. Processa e executa cada arquivo (mesmo pipeline de cache da opção 2)
+5. Processa e executa cada arquivo (mesmo pipeline de cache da opção 3)
 6. Exibe resultado por arquivo — continua mesmo em caso de erro
 
-> Esta opção também está disponível como etapa opcional ao final da ação **Atualizar "proximaversao"**.
+> Esta opção também está disponível como etapa opcional ao final da ação **Atualizar proximaversao.sql**.
 
 ---
 
-### Limpar arquivos "proxima-versao" manipulados (cache)
-
-> Menu principal → opção **2** (sempre disponível, não depende do banco existir).
-
-Remove os blocos SQL tratados em `data/migrations/` e o cache dos scripts da semana em `data/proximaversao/scripts/`, forçando que sejam reprocessados na próxima execução. O registro de versão (`database-version.txt`) é **preservado**.
-
-**Quando usar:** após atualizar a lógica de pré-processamento do idb, ou se um bloco tratado estiver corrompido.
-
-**Fluxo:**
-
-1. Lista todos os arquivos em cache com o caminho relativo
-2. Pede confirmação antes de deletar
-3. Remove todos os `.sql` de `data/migrations/` (blocos por data) e de `data/proximaversao/scripts/` — sem tocar nos `database-version.txt`
-4. Exibe quantos arquivos foram removidos
-
-> Para invalidar apenas os arquivos que falharam sem limpar o cache inteiro, use o botão **R** ao final da ação **Atualizar "proximaversao"**.
-
----
-
-### Atualizar cache da planilha (Banco)
-
-> Menu principal → opção **3** (sempre disponível, não depende do banco existir).
-
-Lê a aba **"Banco"** da planilha em `EXCEL_PATH` e (re)gera o cache `data/planilha-banco-cache.txt`, usado para descobrir/sugerir o número da BD de cada instância no fluxo `gfsis`. O cache também é criado automaticamente na primeira busca; use esta opção para forçar a atualização depois que a planilha mudar. Formato do cache: uma linha por BD, `N-instancia1,instancia2,...`. Se `EXCEL_PATH` estiver vazio, apenas avisa.
-
----
-
-### Verificar/configurar standalone.xml e hosts
+### Configurar standalone.xml e hosts
 
 > Submenu de gerenciamento → opção **5** (disponível apenas quando o banco já existe).
 
@@ -237,6 +221,40 @@ Executa somente as etapas 10 e 11 do fluxo completo, sem baixar ou restaurar nad
 - Adiciona a entrada no `hosts` (se não existir)
 
 Útil para configurar um banco que já foi restaurado manualmente.
+
+---
+
+## Limpeza de cache
+
+> Menu principal → opção **2** (sempre disponível, não depende do banco existir).
+
+Submenu com quatro opções de limpeza independentes:
+
+### Limpar proxima-versao/atualizacao.sql
+
+Remove blocos SQL tratados de `data/migrations/`, forçando reprocessamento na próxima execução. O registro de versão (`database-version.txt`) é **preservado**.
+
+**Fluxo:** pergunta o sistema (gfsis / controle / ambos), depois a data limite (`DD/MM/AAAA` — o que vier antes da data é excluído; Enter apaga tudo). Arquivos com nome no formato `AAAAMMDD.sql` são filtrados pelo nome.
+
+**Quando usar:** após atualizar a lógica de pré-processamento do idb, ou se um bloco tratado estiver corrompido.
+
+### Limpar GFSIS-XXX.sql diário
+
+Remove o cache dos scripts processados de `data/proximaversao/scripts/`.
+
+**Fluxo:** pergunta a data limite — arquivos mais antigos que a data (por data de modificação) são excluídos; Enter apaga tudo.
+
+### Limpar planilha
+
+Remove o arquivo `data/planilha-banco-cache.txt`. Na próxima busca por BD, o idb lê o Excel novamente e reconstrói o cache automaticamente.
+
+**Quando usar:** quando a planilha `Alocação Servidores.xlsx` foi atualizada e o cache está desatualizado.
+
+### Limpar backups
+
+Remove arquivos das pastas `data/backup/certificado/` e `data/backup/controle/`.
+
+**Fluxo:** pergunta a data limite — backups com data anterior à informada (extraída do nome do arquivo no padrão `YYYY-MM-DD`) são excluídos; Enter apaga tudo. Exibe quantos arquivos foram removidos.
 
 ---
 

@@ -1,3 +1,19 @@
+# Variáveis de ambiente (contêm credenciais)
 .env
+dist/.env
+
+# Claude Code
 .claude/settings.local.json
+
+# Dados de runtime (SQLite, caches, backups)
 data/
+dist/data/
+
+# Build artifacts
+dist/idb.exe
+build/
+
+# Python
+__pycache__/
+*.pyc
+*.spec.bak

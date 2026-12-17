@@ -840,7 +840,7 @@ if ($content -match [regex]::Escape($fullDbName)) {
     Write-Host "ADICIONADO: Datasource criado para $fullDbName no standalone.xml"
 }
 PSEOF
-    powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_datasource.ps1)" \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w /tmp/add_datasource.ps1)" \
         -StandaloneFile "$STANDALONE_WIN" -DbName "$DBNAME" -PgUser "$PG_USER" -PgPassword "$PG_PASSWORD"
 
     echo ""
@@ -857,7 +857,7 @@ if ($content -match [regex]::Escape("$HostName.localhost")) {
     Write-Host "ADICIONADO: $entry no arquivo hosts"
 }
 PSEOF
-    powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_host.ps1)" \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w /tmp/add_host.ps1)" \
         -HostName "$DBNAME"
 
     echo ""
@@ -1312,7 +1312,7 @@ PSEOF
 
     echo ""
     echo "Lendo a planilha e construindo o cache (aba 'Banco')..."
-    powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/idb_dump_banco.ps1)" \
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w /tmp/idb_dump_banco.ps1)" \
         -ExcelPath "$EXCEL_PATH" -OutFile "$_cache_win" >/dev/null 2>&1
 
     if [ ! -s "$_PLANILHA_CACHE" ]; then
@@ -1789,7 +1789,7 @@ if ($content -match [regex]::Escape($fullDbName)) {
 }
 PSEOF
 
-powershell.exe -NoProfile -NonInteractive -File "$(cygpath -w /tmp/add_datasource.ps1)" \
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w /tmp/add_datasource.ps1)" \
     -StandaloneFile "$STANDALONE_WIN" -DbName "$DBNAME" -PgUser "$PG_USER" -PgPassword "$PG_PASSWORD"
 
 [ $? -ne 0 ] && die "Falha ao configurar o standalone.xml."
